@@ -1,0 +1,71 @@
+use rusqlite::Connection;
+use serde::Serialize;
+use std::path::Path;
+
+/// Bump when MIGRATIONS grows; user_version tracks what is applied.
+const MIGRATIONS: &[&str] = &[
+    "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+     CREATE TABLE chats (
+        id INTEGER PRIMARY KEY,
+        title TEXT NOT NULL,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+        archived INTEGER NOT NULL DEFAULT 0,
+        favorite INTEGER NOT NULL DEFAULT 0
+     );
+     CREATE TABLE messages (
+        id INTEGER PRIMARY KEY,
+        chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        model TEXT,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+     );
+     CREATE INDEX messages_chat ON messages(chat_id);",
+];
+
+#[derive(Serialize)]
+pub struct DbInfo {
+    pub schema_version: u32,
+    pub path: String,
+}
+
+pub fn open(path: &Path) -> rusqlite::Result<Connection> {
+    let mut conn = Connection::open(path)?;
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+    migrate(&mut conn)?;
+    Ok(conn)
+}
+
+fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
+    let current: usize = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.execute_batch(&format!("PRAGMA user_version = {}", i + 1))?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+pub fn version(conn: &Connection) -> rusqlite::Result<u32> {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_fresh_db_and_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!("nexus-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.db");
+        let c = open(&p).unwrap();
+        assert_eq!(version(&c).unwrap(), MIGRATIONS.len() as u32);
+        drop(c);
+        let c = open(&p).unwrap();
+        assert_eq!(version(&c).unwrap(), MIGRATIONS.len() as u32);
+        c.execute("INSERT INTO chats(title) VALUES ('x')", []).unwrap();
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
