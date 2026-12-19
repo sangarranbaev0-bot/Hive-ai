@@ -90,7 +90,8 @@ pub async fn ensure(app: &AppHandle, dir: &Path, gpu: bool) -> Result<(), String
     };
     let url = rels
         .iter()
-        .filter(|r| r["draft"] != true && r["prerelease"] != true)
+        // llama.cpp marks every automated build as a pre-release, so only drafts are skipped.
+        .filter(|r| r["draft"] != true)
         .find_map(|r| {
             names(r).into_iter().find(|(n, _)| {
                 n.ends_with(".zip")
