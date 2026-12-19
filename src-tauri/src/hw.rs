@@ -73,15 +73,17 @@ fn detect_gpu() -> Option<Gpu> {
 }
 
 pub fn classify(vram_gb: f64, has_gpu: bool, ram_gb: f64) -> &'static str {
-    if vram_gb >= 12.0 && ram_gb >= 32.0 {
+    // Thresholds sit below the nominal sizes: Windows reports ~7.5 GB on an 8 GB PC
+    // (memory reserved for the iGPU/firmware), and 15.x on 16 GB.
+    if vram_gb >= 11.0 && ram_gb >= 28.0 {
         "A"
-    } else if vram_gb >= 6.0 && ram_gb >= 16.0 {
+    } else if vram_gb >= 5.5 && ram_gb >= 14.0 {
         "B"
-    } else if has_gpu && ram_gb >= 8.0 {
+    } else if has_gpu && ram_gb >= 7.0 {
         "C"
-    } else if ram_gb >= 8.0 {
+    } else if ram_gb >= 7.0 {
         "D"
-    } else if ram_gb >= 4.0 {
+    } else if ram_gb >= 3.5 {
         "E"
     } else {
         "F"
@@ -119,6 +121,7 @@ mod tests {
     #[test]
     fn classes() {
         assert_eq!(classify(4.0, true, 8.0), "C"); // GTX 1050 Ti, 8 GB RAM
+        assert_eq!(classify(4.0, true, 7.5), "C"); // same PC as Windows reports it
         assert_eq!(classify(24.0, true, 64.0), "A");
         assert_eq!(classify(8.0, true, 16.0), "B");
         assert_eq!(classify(0.0, false, 16.0), "D");

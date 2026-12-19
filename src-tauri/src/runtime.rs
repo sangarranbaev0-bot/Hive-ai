@@ -68,8 +68,8 @@ pub async fn ensure(app: &AppHandle, dir: &Path, gpu: bool) -> Result<(), String
     if exe(dir).exists() {
         return Ok(());
     }
-    let rel: serde_json::Value = net()
-        .get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
+    let rels: Vec<serde_json::Value> = net()
+        .get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10")
         .send()
         .await
         .map_err(err)?
@@ -78,13 +78,33 @@ pub async fn ensure(app: &AppHandle, dir: &Path, gpu: bool) -> Result<(), String
         .json()
         .await
         .map_err(err)?;
-    let suffix = if gpu { "bin-win-vulkan-x64.zip" } else { "bin-win-cpu-x64.zip" };
-    let url = rel["assets"]
-        .as_array()
-        .and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|n| n.ends_with(suffix))))
-        .and_then(|x| x["browser_download_url"].as_str())
-        .ok_or("В релизе llama.cpp не найден нужный файл для Windows")?
-        .to_string();
+    // Newest release that actually carries a Windows x64 build of the wanted flavor
+    // (fresh releases upload their assets gradually).
+    let flavor = if gpu { "vulkan" } else { "cpu" };
+    let names = |r: &serde_json::Value| -> Vec<(String, String)> {
+        r["assets"].as_array().map_or(vec![], |a| {
+            a.iter()
+                .filter_map(|x| Some((x["name"].as_str()?.to_lowercase(), x["browser_download_url"].as_str()?.to_string())))
+                .collect()
+        })
+    };
+    let url = rels
+        .iter()
+        .filter(|r| r["draft"] != true && r["prerelease"] != true)
+        .find_map(|r| {
+            names(r).into_iter().find(|(n, _)| {
+                n.ends_with(".zip")
+                    && n.contains("win")
+                    && n.contains("x64")
+                    && n.contains(flavor)
+                    && !["cuda", "sycl", "hip", "arm64", "opencl"].iter().any(|b| n.contains(b))
+            })
+        })
+        .map(|(_, u)| u)
+        .ok_or_else(|| {
+            let list: Vec<String> = rels.first().map_or(vec![], |r| names(r).into_iter().map(|(n, _)| n).collect());
+            format!("Не найден файл llama.cpp ({flavor}) для Windows. Файлы последнего релиза: {}", list.join(", ").chars().take(400).collect::<String>())
+        })?;
     let zip_path = dir.join("runtime.zip");
     download(app, &url, &zip_path, "llama.cpp").await?;
     let (z, d) = (zip_path.clone(), dir.to_path_buf());
