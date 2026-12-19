@@ -20,8 +20,34 @@ struct Progress<'a> {
     total: u64,
 }
 
-fn err<E: ToString>(e: E) -> String {
-    e.to_string()
+/// Error text with the whole cause chain (reqwest alone says just "error decoding response body").
+fn err<E: std::error::Error>(e: E) -> String {
+    let mut s = e.to_string();
+    let mut cause = e.source();
+    while let Some(c) = cause {
+        s += &format!(": {c}");
+        cause = c.source();
+    }
+    s
+}
+
+/// GET with up to 3 attempts; returns the body text.
+async fn get_text(url: &str) -> Result<String, String> {
+    let mut last = String::new();
+    for i in 0..3 {
+        if i > 0 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        let r = async {
+            net().get(url).timeout(Duration::from_secs(60)).send().await?.error_for_status()?.text().await
+        }
+        .await;
+        match r {
+            Ok(t) => return Ok(t),
+            Err(e) => last = err(e),
+        }
+    }
+    Err(last)
 }
 
 fn net() -> reqwest::Client {
@@ -68,16 +94,9 @@ pub async fn ensure(app: &AppHandle, dir: &Path, gpu: bool) -> Result<(), String
     if exe(dir).exists() {
         return Ok(());
     }
-    let rels: Vec<serde_json::Value> = net()
-        .get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10")
-        .send()
-        .await
-        .map_err(err)?
-        .error_for_status()
-        .map_err(err)?
-        .json()
-        .await
-        .map_err(err)?;
+    let body = get_text("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=5").await?;
+    let rels: Vec<serde_json::Value> = serde_json::from_str(&body)
+        .map_err(|e| format!("Ответ GitHub не разобран ({e}): {}", body.chars().take(150).collect::<String>()))?;
     // Newest release that actually carries a Windows x64 build of the wanted flavor
     // (fresh releases upload their assets gradually).
     let flavor = if gpu { "vulkan" } else { "cpu" };
