@@ -1,10 +1,12 @@
 mod chat;
+mod cloud;
 mod db;
 mod hw;
 mod models;
+mod providers;
 mod runtime;
+mod secrets;
 
-use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -131,13 +133,97 @@ fn chat_stop(srv: State<runtime::Server>) {
     srv.stop_flag.store(true, SeqCst);
 }
 
+fn external_off(c: &rusqlite::Connection) -> bool {
+    db::get(c, "external_off").as_deref() == Some("1")
+}
+
+#[tauri::command]
+fn external_get(db: State<Db>) -> Res<bool> {
+    Ok(external_off(&*conn(&db)?))
+}
+
+#[tauri::command]
+fn external_set(db: State<Db>, off: bool) -> Res<()> {
+    db::set(&*conn(&db)?, "external_off", if off { "1" } else { "0" }).map_err(err)
+}
+
+#[tauri::command]
+fn provider_list(db: State<Db>) -> Res<Vec<providers::Provider>> {
+    let mut v = providers::list(&*conn(&db)?).map_err(err)?;
+    v.iter_mut().for_each(|p| p.has_key = secrets::get(p.id).is_some());
+    Ok(v)
+}
+
+/// `api_key`: None or empty keeps the stored key.
+#[tauri::command]
+fn provider_save(db: State<Db>, provider: providers::Provider, api_key: Option<String>) -> Res<i64> {
+    let id = providers::save(&*conn(&db)?, &provider)?;
+    if let Some(k) = api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        secrets::set(id, k)?;
+    }
+    Ok(id)
+}
+
+#[tauri::command]
+fn provider_clear_key(id: i64) {
+    secrets::delete(id);
+}
+
+#[tauri::command]
+fn provider_delete(db: State<Db>, id: i64) -> Res<()> {
+    providers::delete(&*conn(&db)?, id).map_err(err)?;
+    secrets::delete(id);
+    Ok(())
+}
+
+#[tauri::command]
+fn provider_consent(db: State<Db>, id: i64) -> Res<()> {
+    providers::consent(&*conn(&db)?, id).map_err(err)
+}
+
+#[tauri::command]
+async fn provider_test(db: State<'_, Db>, id: i64) -> Res<Vec<String>> {
+    let p = {
+        let c = conn(&db)?;
+        if external_off(&c) {
+            return Err("Внешние API отключены в настройках".into());
+        }
+        providers::get(&c, id).map_err(err)?
+    };
+    cloud::list_models(&p, secrets::get(id)).await
+}
+
+#[tauri::command]
+fn chat_set_provider(db: State<Db>, chat_id: i64, provider_id: Option<i64>) -> Res<()> {
+    chat::set_provider(&*conn(&db)?, chat_id, provider_id).map_err(err)
+}
+
 #[tauri::command]
 async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>, chat_id: i64, text: String) -> Res<()> {
+    // Checks first, so a refused send leaves no stray message behind.
+    let provider = {
+        let c = conn(&db)?;
+        match chat::provider_of(&c, chat_id).map_err(err)? {
+            Some(pid) => {
+                let p = providers::get(&c, pid).map_err(err)?;
+                if external_off(&c) {
+                    return Err("Внешние API отключены в настройках".into());
+                }
+                if !p.enabled {
+                    return Err("Провайдер отключён".into());
+                }
+                if !p.cloud_consent {
+                    return Err("Нет согласия на отправку данных этому провайдеру".into());
+                }
+                Some(p)
+            }
+            None => None,
+        }
+    };
     let port = srv.port.load(SeqCst);
-    if port == 0 {
+    if provider.is_none() && port == 0 {
         return Err("Модель не запущена".into());
     }
-    let model = srv.model.lock().map_err(err)?.clone();
     let history: Vec<Value> = {
         let c = conn(&db)?;
         chat::add(&c, chat_id, "user", &text, None).map_err(err)?;
@@ -149,44 +235,21 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
     .collect();
 
     srv.stop_flag.store(false, SeqCst);
-    let resp = runtime::local()
-        .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
-        .json(&json!({ "messages": history, "stream": true, "temperature": 0.7 }))
-        .send()
-        .await
-        .map_err(err)?
-        .error_for_status()
-        .map_err(err)?;
-
-    let (mut out, mut buf, mut failure) = (String::new(), Vec::<u8>::new(), None);
-    let mut stream = resp.bytes_stream();
-    'read: while let Some(chunk) = stream.next().await {
-        if srv.stop_flag.load(SeqCst) {
-            break;
+    let emit = |t: &str| {
+        let _ = app.emit("chat-token", json!({ "chat_id": chat_id, "token": t }));
+    };
+    let (out, failure, label) = match provider {
+        Some(p) => {
+            let (o, f) = cloud::stream_cloud(&p, secrets::get(p.id), history, &srv.stop_flag, emit).await;
+            (o, f, format!("{} · {}", p.name, p.model))
         }
-        match chunk {
-            Ok(c) => buf.extend_from_slice(&c),
-            Err(e) => {
-                failure = Some(err(e));
-                break;
-            }
+        None => {
+            let (o, f) = cloud::stream_local(port, history, &srv.stop_flag, emit).await;
+            (o, f, srv.model.lock().map_err(err)?.clone())
         }
-        while let Some(i) = buf.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = buf.drain(..=i).collect();
-            let line = String::from_utf8_lossy(&line);
-            let Some(data) = line.trim().strip_prefix("data:") else { continue };
-            let data = data.trim();
-            if data == "[DONE]" {
-                break 'read;
-            }
-            if let Some(t) = serde_json::from_str::<Value>(data).ok().as_ref().and_then(|v| v["choices"][0]["delta"]["content"].as_str()) {
-                out.push_str(t);
-                let _ = app.emit("chat-token", json!({ "chat_id": chat_id, "token": t }));
-            }
-        }
-    }
+    };
     if !out.is_empty() {
-        chat::add(&*conn(&db)?, chat_id, "assistant", &out, Some(&model)).map_err(err)?;
+        chat::add(&*conn(&db)?, chat_id, "assistant", &out, Some(&label)).map_err(err)?;
     }
     let _ = app.emit("chat-done", json!({ "chat_id": chat_id }));
     failure.map_or(Ok(()), Err)
@@ -206,7 +269,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop
+            chat_messages, chat_send, chat_stop, chat_set_provider, external_get, external_set, provider_list,
+            provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())
         .expect("error while building NEXUS AI")

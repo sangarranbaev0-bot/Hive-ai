@@ -42,3 +42,13 @@ header { padding: 10px 20px; font-size: 13px; color: var(--muted); border-bottom
 .msg.user { align-self: flex-end; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; }
 .composer { display: flex; gap: 8px; padding: 12px 20px 18px; }
 textarea { flex: 1; resize: none; height: 56px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+
+header { display: flex; gap: 12px; align-items: center; }
+.modal { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: grid; place-items: center; z-index: 10; }
+.dialog { background: var(--bg); border: 1px solid var(--line); border-radius: 14px; padding: 18px; width: min(680px, 92vw); max-height: 86vh; overflow-y: auto; display: grid; gap: 10px; }
+.row { display: flex; justify-content: space-between; gap: 8px; align-items: center; flex-wrap: wrap; }
+.form { display: grid; gap: 8px; }
+.form label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.form label.opt { display: flex; }
+input { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }
+.note { font-size: 13px; background: var(--panel); border-radius: 8px; padding: 8px 10px; word-break: break-word; }

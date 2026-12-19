@@ -21,6 +21,18 @@ const MIGRATIONS: &[&str] = &[
         created_at INTEGER NOT NULL DEFAULT (unixepoch())
      );
      CREATE INDEX messages_chat ON messages(chat_id);",
+    "CREATE TABLE providers (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        base_url TEXT NOT NULL,
+        model TEXT NOT NULL,
+        headers TEXT NOT NULL DEFAULT '{}',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        timeout_s INTEGER NOT NULL DEFAULT 120,
+        cloud_consent INTEGER NOT NULL DEFAULT 0
+     );
+     ALTER TABLE chats ADD COLUMN provider_id INTEGER REFERENCES providers(id) ON DELETE SET NULL;",
 ];
 
 #[derive(Serialize)]

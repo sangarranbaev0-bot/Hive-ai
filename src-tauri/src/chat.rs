@@ -5,6 +5,7 @@ use serde::Serialize;
 pub struct Chat {
     pub id: i64,
     pub title: String,
+    pub provider_id: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -23,9 +24,17 @@ pub fn create(c: &Connection) -> R<i64> {
 }
 
 pub fn list(c: &Connection) -> R<Vec<Chat>> {
-    let mut s = c.prepare("SELECT id, title FROM chats WHERE archived = 0 ORDER BY id DESC")?;
-    let rows = s.query_map([], |r| Ok(Chat { id: r.get(0)?, title: r.get(1)? }))?;
+    let mut s = c.prepare("SELECT id, title, provider_id FROM chats WHERE archived = 0 ORDER BY id DESC")?;
+    let rows = s.query_map([], |r| Ok(Chat { id: r.get(0)?, title: r.get(1)?, provider_id: r.get(2)? }))?;
     rows.collect()
+}
+
+pub fn provider_of(c: &Connection, id: i64) -> R<Option<i64>> {
+    c.query_row("SELECT provider_id FROM chats WHERE id = ?1", [id], |r| r.get(0))
+}
+
+pub fn set_provider(c: &Connection, id: i64, provider: Option<i64>) -> R<()> {
+    c.execute("UPDATE chats SET provider_id = ?1 WHERE id = ?2", params![provider, id]).map(|_| ())
 }
 
 pub fn delete(c: &Connection, id: i64) -> R<()> {
