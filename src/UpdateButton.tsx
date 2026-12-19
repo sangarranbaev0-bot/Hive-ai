@@ -1,10 +1,20 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { check, Update } from "@tauri-apps/plugin-updater";
 
 export default function UpdateButton() {
   const [text, setText] = useState("Проверить обновления");
   const [upd, setUpd] = useState<Update | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Silent check at startup; installing always needs a click.
+  useEffect(() => {
+    check().then((u) => {
+      if (u) {
+        setUpd(u);
+        setText(`Установить версию ${u.version}`);
+      }
+    }).catch(() => {});
+  }, []);
 
   const run = async () => {
     setBusy(true);
@@ -32,5 +42,5 @@ export default function UpdateButton() {
     setBusy(false);
   };
 
-  return <button disabled={busy} onClick={run} title="Обновление приложения NEXUS AI">{text}</button>;
+  return <button className={upd ? "primary" : ""} disabled={busy} onClick={run} title="Обновление приложения NEXUS AI">{text}</button>;
 }

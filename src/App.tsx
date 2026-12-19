@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import Chat from "./Chat";
+import UpdateButton from "./UpdateButton";
 
 export type Status = { installed: string[]; active: string | null; running: boolean };
 type Model = { id: string; name: string; size_gb: number; ram_gb: number };
@@ -71,6 +72,7 @@ function Onboarding({ onDone }: { onDone: () => void }) {
     <main className="onboard">
       <h1>NEXUS AI</h1>
       <h2>Первая настройка</h2>
+      <UpdateButton />
       <section className="card">
         <b>Ваш компьютер: класс {hw.class}</b>
         <div>Процессор: {hw.cpu} ({hw.cores} ядер{hw.avx2 ? ", AVX2" : ", без AVX2"})</div>
