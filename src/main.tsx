@@ -3,8 +3,20 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./styles.css";
 
+class Boundary extends React.Component<{ children: React.ReactNode }, { error: string | null }> {
+  state = { error: null as string | null };
+  static getDerivedStateFromError(e: unknown) {
+    return { error: String((e as Error)?.stack ?? e) };
+  }
+  render() {
+    return this.state.error ? <pre className="err" style={{ whiteSpace: "pre-wrap" }}>Ошибка интерфейса:{"\n"}{this.state.error}</pre> : this.props.children;
+  }
+}
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <Boundary>
+      <App />
+    </Boundary>
   </React.StrictMode>,
 );
