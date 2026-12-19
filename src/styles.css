@@ -52,3 +52,6 @@ header { display: flex; gap: 12px; align-items: center; }
 .form label.opt { display: flex; }
 input { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }
 .note { font-size: 13px; background: var(--panel); border-radius: 8px; padding: 8px 10px; word-break: break-word; }
+
+.note{font-size:12px;opacity:.7;padding:0 12px}
+header{flex-wrap:wrap;gap:8px}

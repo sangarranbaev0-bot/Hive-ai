@@ -129,3 +129,9 @@ mod tests {
         assert_eq!(classify(0.0, false, 3.0), "F");
     }
 }
+
+pub fn total_ram_gb() -> f64 {
+    let mut sys = System::new();
+    sys.refresh_memory();
+    sys.total_memory() as f64 / 1e9
+}

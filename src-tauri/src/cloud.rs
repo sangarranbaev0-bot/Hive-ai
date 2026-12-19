@@ -44,30 +44,86 @@ fn openai_delta(v: &Value) -> Option<&str> {
     v["choices"][0]["delta"]["content"].as_str()
 }
 
-/// Local llama-server (OpenAI-compatible). Returns (text so far, error).
-pub async fn stream_local(port: u16, history: Vec<Value>, stop: &AtomicBool, mut on_token: impl FnMut(&str)) -> (String, Option<String>) {
-    let mut out = String::new();
-    let sent = crate::runtime::local()
-        .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
-        .json(&json!({ "messages": history, "stream": true, "temperature": 0.7 }))
-        .send()
+/// Where a request goes: the local llama-server (by port) or an external API.
+pub enum Backend {
+    Local(u16),
+    Cloud(Provider, Option<String>),
+}
+
+pub struct Opts {
+    pub system: Option<String>,
+    pub max_tokens: Option<u32>,
+    pub temperature: f32,
+}
+
+fn with_system(history: &[Value], system: &Option<String>) -> Vec<Value> {
+    let mut v = Vec::with_capacity(history.len() + 1);
+    if let Some(s) = system {
+        v.push(json!({ "role": "system", "content": s }));
+    }
+    v.extend_from_slice(history);
+    v
+}
+
+impl Backend {
+    /// Streams the answer; `on_token` gets each piece. Returns (text so far, error).
+    pub async fn stream(&self, history: &[Value], o: &Opts, stop: &AtomicBool, mut on_token: impl FnMut(&str)) -> (String, Option<String>) {
+        let mut out = String::new();
+        let anthropic = matches!(self, Backend::Cloud(p, _) if p.kind == "anthropic");
+        let sent = match self {
+            Backend::Local(port) => {
+                let mut body = json!({ "messages": with_system(history, &o.system), "stream": true, "temperature": o.temperature });
+                if let Some(m) = o.max_tokens {
+                    body["max_tokens"] = json!(m);
+                }
+                crate::runtime::local().post(format!("http://127.0.0.1:{port}/v1/chat/completions")).json(&body).send().await.map_err(err)
+            }
+            Backend::Cloud(p, key) => {
+                let mut body = if anthropic {
+                    json!({ "model": p.model, "max_tokens": o.max_tokens.unwrap_or(4096), "messages": history, "stream": true, "temperature": o.temperature.min(1.0) })
+                } else {
+                    json!({ "model": p.model, "messages": with_system(history, &o.system), "stream": true, "temperature": o.temperature })
+                };
+                if anthropic {
+                    if let Some(sys) = &o.system {
+                        body["system"] = json!(sys);
+                    }
+                } else if let Some(m) = o.max_tokens {
+                    body["max_tokens"] = json!(m);
+                }
+                let path = if anthropic { "/messages" } else { "/chat/completions" };
+                match request(p, key.as_deref(), reqwest::Method::POST, path) {
+                    Ok(rb) => checked(rb.json(&body)).await,
+                    Err(e) => Err(e),
+                }
+            }
+        };
+        let resp = match sent.and_then(|r| if r.status().is_success() { Ok(r) } else { Err(format!("HTTP {}", r.status())) }) {
+            Ok(r) => r,
+            Err(e) => return (out, Some(e)),
+        };
+        let r = read_sse(resp, stop, |d| {
+            if d == "[DONE]" {
+                return false;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(d) else { return true };
+            let t = if anthropic {
+                if v["type"] == "message_stop" {
+                    return false;
+                }
+                v["delta"]["text"].as_str()
+            } else {
+                openai_delta(&v)
+            };
+            if let Some(t) = t {
+                out.push_str(t);
+                on_token(t);
+            }
+            true
+        })
         .await;
-    let resp = match sent.map_err(err).and_then(|r| r.error_for_status().map_err(err)) {
-        Ok(r) => r,
-        Err(e) => return (out, Some(e)),
-    };
-    let r = read_sse(resp, stop, |d| {
-        if d == "[DONE]" {
-            return false;
-        }
-        if let Some(t) = serde_json::from_str::<Value>(d).ok().as_ref().and_then(openai_delta) {
-            out.push_str(t);
-            on_token(t);
-        }
-        true
-    })
-    .await;
-    (out, r.err())
+        (out, r.err())
+    }
 }
 
 fn request(p: &Provider, key: Option<&str>, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder, String> {
@@ -104,47 +160,6 @@ async fn checked(rb: reqwest::RequestBuilder) -> Result<reqwest::Response, Strin
     Err(format!("{st}: {}", body.chars().take(300).collect::<String>()))
 }
 
-/// External API chat. Returns (text so far, error).
-pub async fn stream_cloud(p: &Provider, key: Option<String>, history: Vec<Value>, stop: &AtomicBool, mut on_token: impl FnMut(&str)) -> (String, Option<String>) {
-    let anthropic = p.kind == "anthropic";
-    let body = if anthropic {
-        json!({ "model": p.model, "max_tokens": 4096, "messages": history, "stream": true })
-    } else {
-        json!({ "model": p.model, "messages": history, "stream": true })
-    };
-    let mut out = String::new();
-    let path = if anthropic { "/messages" } else { "/chat/completions" };
-    let resp = match request(p, key.as_deref(), reqwest::Method::POST, path) {
-        Ok(rb) => checked(rb.json(&body)).await,
-        Err(e) => Err(e),
-    };
-    let resp = match resp {
-        Ok(r) => r,
-        Err(e) => return (out, Some(e)),
-    };
-    let r = read_sse(resp, stop, |d| {
-        if d == "[DONE]" {
-            return false;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(d) else { return true };
-        let t = if anthropic {
-            if v["type"] == "message_stop" {
-                return false;
-            }
-            v["delta"]["text"].as_str()
-        } else {
-            openai_delta(&v)
-        };
-        if let Some(t) = t {
-            out.push_str(t);
-            on_token(t);
-        }
-        true
-    })
-    .await;
-    (out, r.err())
-}
-
 /// Connection check: asks the API for its model list (sends only the key, no user data).
 pub async fn list_models(p: &Provider, key: Option<String>) -> Result<Vec<String>, String> {
     let v: Value = checked(request(p, key.as_deref(), reqwest::Method::GET, "/models")?).await?.json().await.map_err(err)?;
@@ -174,18 +189,24 @@ mod tests {
         Provider { id: 1, name: "t".into(), kind: kind.into(), base_url: format!("http://127.0.0.1:{port}"), model: "m".into(), headers: "{}".into(), enabled: true, timeout_s: 30, cloud_consent: true, has_key: false }
     }
 
+    fn opts() -> Opts {
+        Opts { system: Some("s".into()), max_tokens: None, temperature: 0.5 }
+    }
+
     #[tokio::test]
     async fn parses_openai_and_anthropic_streams() {
         std::env::set_var("NO_PROXY", "127.0.0.1");
         let stop = AtomicBool::new(false);
         let openai = "data: {\"choices\":[{\"delta\":{\"content\":\"При\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"вет\"}}]}\n\ndata: [DONE]\n\n";
         let port = serve(openai).await;
-        let (out, e) = stream_cloud(&provider("openai", port), Some("k".into()), vec![], &stop, |_| {}).await;
+        let b = Backend::Cloud(provider("openai", port), Some("k".into()));
+        let (out, e) = b.stream(&[], &opts(), &stop, |_| {}).await;
         assert_eq!((out.as_str(), e), ("Привет", None));
 
         let anth = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n";
         let port = serve(anth).await;
-        let (out, e) = stream_cloud(&provider("anthropic", port), None, vec![], &stop, |_| {}).await;
+        let b = Backend::Cloud(provider("anthropic", port), None);
+        let (out, e) = b.stream(&[], &opts(), &stop, |_| {}).await;
         assert_eq!((out.as_str(), e), ("Hi", None));
     }
 }

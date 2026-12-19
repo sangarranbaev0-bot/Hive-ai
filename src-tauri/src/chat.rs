@@ -6,6 +6,9 @@ pub struct Chat {
     pub id: i64,
     pub title: String,
     pub provider_id: Option<i64>,
+    pub effort: i64,
+    pub length: String,
+    pub auto_model: bool,
 }
 
 #[derive(Serialize)]
@@ -24,17 +27,38 @@ pub fn create(c: &Connection) -> R<i64> {
 }
 
 pub fn list(c: &Connection) -> R<Vec<Chat>> {
-    let mut s = c.prepare("SELECT id, title, provider_id FROM chats WHERE archived = 0 ORDER BY id DESC")?;
-    let rows = s.query_map([], |r| Ok(Chat { id: r.get(0)?, title: r.get(1)?, provider_id: r.get(2)? }))?;
+    let mut s = c.prepare("SELECT id, title, provider_id, effort, length, auto_model FROM chats WHERE archived = 0 ORDER BY id DESC")?;
+    let rows = s.query_map([], |r| {
+        Ok(Chat { id: r.get(0)?, title: r.get(1)?, provider_id: r.get(2)?, effort: r.get(3)?, length: r.get(4)?, auto_model: r.get(5)? })
+    })?;
     rows.collect()
 }
 
-pub fn provider_of(c: &Connection, id: i64) -> R<Option<i64>> {
-    c.query_row("SELECT provider_id FROM chats WHERE id = ?1", [id], |r| r.get(0))
+pub struct Options {
+    pub provider_id: Option<i64>,
+    pub effort: i64,
+    pub length: String,
+    pub auto_model: bool,
 }
 
-pub fn set_provider(c: &Connection, id: i64, provider: Option<i64>) -> R<()> {
-    c.execute("UPDATE chats SET provider_id = ?1 WHERE id = ?2", params![provider, id]).map(|_| ())
+pub fn options_of(c: &Connection, id: i64) -> R<Options> {
+    c.query_row("SELECT provider_id, effort, length, auto_model FROM chats WHERE id = ?1", [id], |r| {
+        Ok(Options { provider_id: r.get(0)?, effort: r.get(1)?, length: r.get(2)?, auto_model: r.get(3)? })
+    })
+}
+
+/// Model choice (provider or Auto Select), effort 1-5 and answer length for one chat.
+pub fn set_options(c: &Connection, id: i64, provider: Option<i64>, auto: bool, effort: i64, length: &str) -> R<()> {
+    c.execute(
+        "UPDATE chats SET provider_id = ?1, auto_model = ?2, effort = ?3, length = ?4 WHERE id = ?5",
+        params![provider, auto && provider.is_none(), effort.clamp(1, 5), length, id],
+    )
+    .map(|_| ())
+}
+
+#[allow(dead_code)]
+pub fn provider_of(c: &Connection, id: i64) -> R<Option<i64>> {
+    c.query_row("SELECT provider_id FROM chats WHERE id = ?1", [id], |r| r.get(0))
 }
 
 pub fn delete(c: &Connection, id: i64) -> R<()> {

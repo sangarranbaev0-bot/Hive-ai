@@ -1,5 +1,6 @@
 use crate::hw::quiet;
 use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
 use serde::Serialize;
 use std::{
     path::Path,
@@ -59,17 +60,28 @@ pub fn local() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
 }
 
-pub async fn download(app: &AppHandle, url: &str, dest: &Path, label: &str) -> Result<(), String> {
+/// SHA-256 of a Hugging Face LFS file, from the `x-linked-etag` header of the first (pre-redirect) response.
+pub async fn remote_sha256(url: &str) -> Option<String> {
+    let c = reqwest::Client::builder().user_agent("nexus-ai").redirect(reqwest::redirect::Policy::none()).build().ok()?;
+    let h = c.head(url).send().await.ok()?;
+    let v = h.headers().get("x-linked-etag")?.to_str().ok()?.trim_matches('"').to_lowercase();
+    (v.len() == 64 && v.chars().all(|c| c.is_ascii_hexdigit())).then_some(v)
+}
+
+/// Downloads to `dest`; when `expected` (SHA-256) is given, the file is verified before it replaces anything.
+pub async fn download(app: &AppHandle, url: &str, dest: &Path, label: &str, expected: Option<&str>) -> Result<(), String> {
     let resp = net().get(url).send().await.map_err(err)?.error_for_status().map_err(err)?;
     let total = resp.content_length().unwrap_or(0);
     tokio::fs::create_dir_all(dest.parent().unwrap()).await.map_err(err)?;
     let part = dest.with_extension("part");
     let mut f = tokio::fs::File::create(&part).await.map_err(err)?;
     let (mut done, mut last) = (0u64, 0u64);
+    let mut hasher = Sha256::new();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(err)?;
         f.write_all(&chunk).await.map_err(err)?;
+        hasher.update(&chunk);
         done += chunk.len() as u64;
         if done - last > 1 << 20 {
             last = done;
@@ -80,6 +92,13 @@ pub async fn download(app: &AppHandle, url: &str, dest: &Path, label: &str) -> R
     drop(f);
     if total > 0 && done != total {
         return Err("Загрузка прервана, повторите".into());
+    }
+    if let Some(want) = expected {
+        let got: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        if got != want {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err("Файл повреждён: контрольная сумма не совпала. Повторите загрузку".into());
+        }
     }
     tokio::fs::rename(&part, dest).await.map_err(err)
 }
@@ -126,7 +145,7 @@ pub async fn ensure(app: &AppHandle, dir: &Path, gpu: bool) -> Result<(), String
             format!("Не найден файл llama.cpp ({flavor}) для Windows. Файлы последнего релиза: {}", list.join(", ").chars().take(400).collect::<String>())
         })?;
     let zip_path = dir.join("runtime.zip");
-    download(app, &url, &zip_path, "llama.cpp").await?;
+    download(app, &url, &zip_path, "llama.cpp", None).await?;
     let (z, d) = (zip_path.clone(), dir.to_path_buf());
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         let mut ar = zip::ZipArchive::new(std::fs::File::open(&z).map_err(err)?).map_err(err)?;
@@ -153,6 +172,7 @@ pub struct Server {
     child: Mutex<Option<Child>>,
     pub port: AtomicU16,
     pub model: Mutex<String>,
+    pub model_id: Mutex<String>,
     pub stop_flag: AtomicBool,
 }
 
@@ -175,7 +195,7 @@ impl Server {
         let port = std::net::TcpListener::bind("127.0.0.1:0").map_err(err)?.local_addr().map_err(err)?.port();
         let args: Vec<String> = vec![
             "-m".into(), model.to_string_lossy().into_owned(),
-            "-c".into(), "4096".into(),
+            "-c".into(), "8192".into(),
             "--host".into(), "127.0.0.1".into(),
             "--port".into(), port.to_string(),
             "-ngl".into(), ngl.to_string(),

@@ -3,8 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import UpdateButton from "./UpdateButton";
 import Providers, { Provider } from "./Providers";
+import Models from "./Models";
 
-type ChatItem = { id: number; title: string; provider_id: number | null };
+type ChatItem = { id: number; title: string; provider_id: number | null; effort: number; length: string; auto_model: boolean };
+const EFFORT = ["1 · Быстро", "2 · Лёгкий", "3 · Обычный", "4 · С планом", "5 · Глубокий (план + проверка)"];
+const LENGTH: [string, string][] = [["short", "Кратко"], ["standard", "Обычно"], ["detailed", "Подробно"], ["max", "Максимально"]];
 type Msg = { id: number; role: string; content: string; model: string | null };
 
 export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t: string) => void }) {
@@ -18,6 +21,9 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const [providers, setProviders] = useState<Provider[]>([]);
   const [pending, setPending] = useState<number | null>(null);
   const [showProv, setShowProv] = useState(false);
+  const [showModels, setShowModels] = useState(false);
+  const [opt, setOpt] = useState({ auto: false, effort: 3, length: "standard" });
+  const [note, setNote] = useState("");
   const activeRef = useRef<number | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
   activeRef.current = active;
@@ -36,7 +42,13 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     const un = listen<{ chat_id: number; token: string }>("chat-token", (e) => {
       if (e.payload.chat_id === activeRef.current) setStream((s) => (s ?? "") + e.payload.token);
     });
-    return () => void un.then((f) => f());
+    const st = listen<{ chat_id: number; text: string }>("chat-status", (e) => {
+      if (e.payload.chat_id === activeRef.current) setNote(e.payload.text);
+    });
+    return () => {
+      void un.then((f) => f());
+      void st.then((f) => f());
+    };
   }, [loadChats, loadProviders]);
 
   useEffect(() => {
@@ -49,11 +61,24 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     bottom.current?.scrollIntoView({ block: "end" });
   }, [msgs, stream]);
 
-  const current = active !== null ? chats.find((c) => c.id === active)?.provider_id ?? null : pending;
+  const chat = chats.find((c) => c.id === active);
+  const current = active !== null ? chat?.provider_id ?? null : pending;
+  const o = chat ? { auto: chat.auto_model, effort: chat.effort, length: chat.length } : opt;
   const provider = providers.find((p) => p.id === current);
   const cloud = !!provider;
 
+  const save = async (provider: number | null, next: { auto: boolean; effort: number; length: string }) => {
+    if (active !== null) {
+      await invoke("chat_set_options", { chatId: active, providerId: provider, auto: next.auto, effort: next.effort, length: next.length });
+      await loadChats();
+    } else {
+      setPending(provider);
+      setOpt(next);
+    }
+  };
+
   const pick = async (value: string) => {
+    if (value === "auto") return save(null, { ...o, auto: true });
     const id = value === "" ? null : Number(value);
     const p = providers.find((x) => x.id === id);
     if (p && !p.cloud_consent) {
@@ -62,10 +87,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
       await invoke("provider_consent", { id: p.id });
       await loadProviders();
     }
-    if (active !== null) {
-      await invoke("chat_set_provider", { chatId: active, providerId: id });
-      await loadChats();
-    } else setPending(id);
+    await save(id, { ...o, auto: false });
   };
 
   const send = async () => {
@@ -76,18 +98,20 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     let id = active;
     if (id === null) {
       id = await invoke<number>("chat_create");
-      if (pending !== null) await invoke("chat_set_provider", { chatId: id, providerId: pending });
+      await invoke("chat_set_options", { chatId: id, providerId: pending, auto: opt.auto, effort: opt.effort, length: opt.length });
       await loadChats();
       setActive(id);
     }
     setMsgs((m) => [...m, { id: -1, role: "user", content: text, model: null }]);
     setStream("");
+    setNote("");
     try {
       await invoke("chat_send", { chatId: id, text });
     } catch (e) {
       setError(String(e));
     }
     setStream(null);
+    setNote("");
     await loadMsgs(id);
     void loadChats();
   };
@@ -116,16 +140,24 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           <option value="light">Тема: светлая</option>
           <option value="dark">Тема: тёмная</option>
         </select>
+        <button onClick={() => setShowModels(true)}>Модели</button>
         <button onClick={() => setShowProv(true)}>Провайдеры API</button>
         <UpdateButton />
       </aside>
       <section className="main">
         <header>
-          <select value={current ?? ""} onChange={(e) => void pick(e.target.value)} aria-label="Модель">
-            <option value="">Локальная модель</option>
+          <select value={o.auto && current === null ? "auto" : current ?? ""} onChange={(e) => void pick(e.target.value)} aria-label="Модель">
+            <option value="auto">Auto Select (локально)</option>
+            <option value="">Локальная модель (основная)</option>
             {providers.filter((p) => p.enabled).map((p) => (
               <option key={p.id} value={p.id}>{p.name} · {p.model} (облако)</option>
             ))}
+          </select>
+          <select value={o.effort} onChange={(e) => void save(current, { ...o, effort: Number(e.target.value) })} aria-label="Усилие ИИ" title="AI Effort: чем выше, тем больше шагов и времени">
+            {EFFORT.map((t, i) => <option key={i} value={i + 1}>{t}</option>)}
+          </select>
+          <select value={o.length} onChange={(e) => void save(current, { ...o, length: e.target.value })} aria-label="Длина ответа">
+            {LENGTH.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
           </select>
           <span>
             {cloud
@@ -138,7 +170,8 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           {msgs.map((m, i) => (
             <div key={i} className={"msg " + m.role}>{m.content}</div>
           ))}
-          {stream !== null && <div className="msg assistant">{stream || "…"}</div>}
+          {stream !== null && <div className="msg assistant">{stream || note || "…"}</div>}
+          {stream && note && <div className="note">{note}</div>}
           <div ref={bottom} />
         </div>
         {error && <div className="err">{error}</div>}
@@ -161,6 +194,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           )}
         </div>
       </section>
+      {showModels && <Models onClose={() => setShowModels(false)} />}
       {showProv && <Providers onClose={() => { setShowProv(false); void loadProviders(); }} />}
     </div>
   );

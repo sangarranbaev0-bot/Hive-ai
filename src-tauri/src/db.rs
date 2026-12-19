@@ -33,6 +33,9 @@ const MIGRATIONS: &[&str] = &[
         cloud_consent INTEGER NOT NULL DEFAULT 0
      );
      ALTER TABLE chats ADD COLUMN provider_id INTEGER REFERENCES providers(id) ON DELETE SET NULL;",
+    "ALTER TABLE chats ADD COLUMN effort INTEGER NOT NULL DEFAULT 3;
+     ALTER TABLE chats ADD COLUMN length TEXT NOT NULL DEFAULT 'standard';
+     ALTER TABLE chats ADD COLUMN auto_model INTEGER NOT NULL DEFAULT 0;",
 ];
 
 #[derive(Serialize)]
