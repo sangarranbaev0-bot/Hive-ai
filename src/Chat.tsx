@@ -39,7 +39,9 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     else setMsgs([]);
   }, [active, loadMsgs]);
 
-  useEffect(() => bottom.current?.scrollIntoView({ block: "end" }), [msgs, stream]);
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ block: "end" });
+  }, [msgs, stream]);
 
   const send = async () => {
     const text = input.trim();

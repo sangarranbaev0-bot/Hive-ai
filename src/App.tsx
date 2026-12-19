@@ -25,7 +25,9 @@ export default function App() {
   }, [theme]);
 
   const refresh = useCallback(() => invoke<Status>("status").then(setStatus), []);
-  useEffect(() => void refresh(), [refresh]);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
 
   if (!status) return <main className="center">Загрузка…</main>;
   const ready = status.active && status.installed.includes(status.active);
