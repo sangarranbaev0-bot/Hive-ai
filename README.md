@@ -3,8 +3,8 @@
 Локальная AI-платформа для Windows (Tauri 2 + Rust + React + SQLite).
 
 ## Статус
-Этап 1 (каркас): окно приложения, база SQLite с миграциями, сборка `NEXUS_AI_Setup.exe` в GitHub Actions.
-Нейросети, чат и остальные модули ещё **не реализованы** — см. TODO.md.
+Готово: каркас, SQLite, установщик, определение железа, скачивание llama.cpp и модели, локальный чат.
+Остальные модули ещё **не реализованы**, см. TODO.md.
 
 ## Установщик
 GitHub → Actions → последний запуск «Build Windows installer» → Artifacts → `NEXUS_AI_Setup`.

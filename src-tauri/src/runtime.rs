@@ -1,0 +1,173 @@
+use crate::hw::quiet;
+use futures_util::StreamExt;
+use serde::Serialize;
+use std::{
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, AtomicU16},
+        Mutex,
+    },
+    time::Duration,
+};
+use tauri::{AppHandle, Emitter};
+use tokio::io::AsyncWriteExt;
+
+#[derive(Serialize, Clone)]
+struct Progress<'a> {
+    label: &'a str,
+    done: u64,
+    total: u64,
+}
+
+fn err<E: ToString>(e: E) -> String {
+    e.to_string()
+}
+
+fn net() -> reqwest::Client {
+    reqwest::Client::builder().user_agent("nexus-ai").build().unwrap()
+}
+
+/// Client for the local llama-server; never goes through a system proxy.
+pub fn local() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
+pub async fn download(app: &AppHandle, url: &str, dest: &Path, label: &str) -> Result<(), String> {
+    let resp = net().get(url).send().await.map_err(err)?.error_for_status().map_err(err)?;
+    let total = resp.content_length().unwrap_or(0);
+    tokio::fs::create_dir_all(dest.parent().unwrap()).await.map_err(err)?;
+    let part = dest.with_extension("part");
+    let mut f = tokio::fs::File::create(&part).await.map_err(err)?;
+    let (mut done, mut last) = (0u64, 0u64);
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(err)?;
+        f.write_all(&chunk).await.map_err(err)?;
+        done += chunk.len() as u64;
+        if done - last > 1 << 20 {
+            last = done;
+            let _ = app.emit("progress", Progress { label, done, total });
+        }
+    }
+    f.flush().await.map_err(err)?;
+    drop(f);
+    if total > 0 && done != total {
+        return Err("Загрузка прервана, повторите".into());
+    }
+    tokio::fs::rename(&part, dest).await.map_err(err)
+}
+
+pub fn exe(dir: &Path) -> std::path::PathBuf {
+    dir.join("llama-server.exe")
+}
+
+/// Download llama.cpp (Vulkan build with a GPU, CPU build without) if missing.
+// shortcut: no version pinning or checksum; the Update Center stage adds both.
+pub async fn ensure(app: &AppHandle, dir: &Path, gpu: bool) -> Result<(), String> {
+    if exe(dir).exists() {
+        return Ok(());
+    }
+    let rel: serde_json::Value = net()
+        .get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
+        .send()
+        .await
+        .map_err(err)?
+        .error_for_status()
+        .map_err(err)?
+        .json()
+        .await
+        .map_err(err)?;
+    let suffix = if gpu { "bin-win-vulkan-x64.zip" } else { "bin-win-cpu-x64.zip" };
+    let url = rel["assets"]
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|n| n.ends_with(suffix))))
+        .and_then(|x| x["browser_download_url"].as_str())
+        .ok_or("В релизе llama.cpp не найден нужный файл для Windows")?
+        .to_string();
+    let zip_path = dir.join("runtime.zip");
+    download(app, &url, &zip_path, "llama.cpp").await?;
+    let (z, d) = (zip_path.clone(), dir.to_path_buf());
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let mut ar = zip::ZipArchive::new(std::fs::File::open(&z).map_err(err)?).map_err(err)?;
+        for i in 0..ar.len() {
+            let mut e = ar.by_index(i).map_err(err)?;
+            if e.is_dir() {
+                continue;
+            }
+            let Some(name) = e.enclosed_name().and_then(|p| p.file_name().map(|n| n.to_owned())) else {
+                continue;
+            };
+            std::io::copy(&mut e, &mut std::fs::File::create(d.join(name)).map_err(err)?).map_err(err)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(err)??;
+    let _ = std::fs::remove_file(zip_path);
+    if exe(dir).exists() { Ok(()) } else { Err("В архиве llama.cpp нет llama-server.exe".into()) }
+}
+
+#[derive(Default)]
+pub struct Server {
+    child: Mutex<Option<Child>>,
+    pub port: AtomicU16,
+    pub model: Mutex<String>,
+    pub stop_flag: AtomicBool,
+}
+
+impl Server {
+    pub fn stop(&self) {
+        self.port.store(0, std::sync::atomic::Ordering::SeqCst);
+        if let Some(mut c) = self.child.lock().unwrap().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+
+    pub fn alive(&self) -> bool {
+        self.port.load(std::sync::atomic::Ordering::SeqCst) != 0
+            && self.child.lock().unwrap().as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+    }
+
+    pub async fn start(&self, exe: &Path, model: &Path, ngl: u32) -> Result<u16, String> {
+        self.stop();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").map_err(err)?.local_addr().map_err(err)?.port();
+        let args: Vec<String> = vec![
+            "-m".into(), model.to_string_lossy().into_owned(),
+            "-c".into(), "4096".into(),
+            "--host".into(), "127.0.0.1".into(),
+            "--port".into(), port.to_string(),
+            "-ngl".into(), ngl.to_string(),
+        ];
+        let child = quiet(
+            Command::new(exe)
+                .current_dir(exe.parent().unwrap())
+                .args(&args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .spawn()
+        .map_err(err)?;
+        *self.child.lock().unwrap() = Some(child);
+        let health = format!("http://127.0.0.1:{port}/health");
+        for _ in 0..240 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let exited = {
+                let mut g = self.child.lock().unwrap();
+                g.as_mut().and_then(|c| c.try_wait().ok().flatten())
+            };
+            if let Some(st) = exited {
+                self.stop();
+                return Err(format!("llama-server завершился ({st})"));
+            }
+            let ok = local().get(&health).timeout(Duration::from_secs(2)).send().await;
+            if ok.is_ok_and(|r| r.status().is_success()) {
+                self.port.store(port, std::sync::atomic::Ordering::SeqCst);
+                return Ok(port);
+            }
+        }
+        self.stop();
+        Err("Модель не загрузилась за 2 минуты".into())
+    }
+}
