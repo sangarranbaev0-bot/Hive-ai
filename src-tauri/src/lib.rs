@@ -194,6 +194,7 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;

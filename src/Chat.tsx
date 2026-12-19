@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import UpdateButton from "./UpdateButton";
 
 type ChatItem = { id: number; title: string };
 type Msg = { id: number; role: string; content: string; model: string | null };
@@ -83,6 +84,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           <option value="light">Тема: светлая</option>
           <option value="dark">Тема: тёмная</option>
         </select>
+        <UpdateButton />
       </aside>
       <section className="main">
         <header>

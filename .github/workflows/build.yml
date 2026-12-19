@@ -4,6 +4,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   windows:
     runs-on: windows-latest
@@ -16,7 +19,18 @@ jobs:
         with: { workspaces: src-tauri }
       - run: npm ci
       - run: cargo test --manifest-path src-tauri/Cargo.toml
-      - run: npx tauri build
+      # Builds, signs, and publishes a GitHub Release with latest.json for the in-app updater.
+      # The release tag comes from the version in tauri.conf.json: bump it for every release.
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        with:
+          tagName: v__VERSION__
+          releaseName: NEXUS AI v__VERSION__
+          releaseDraft: false
+          uploadUpdaterJson: true
       - name: Rename installer
         shell: bash
         run: cp src-tauri/target/release/bundle/nsis/*-setup.exe NEXUS_AI_Setup.exe
