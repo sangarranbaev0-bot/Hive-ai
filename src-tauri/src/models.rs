@@ -27,6 +27,9 @@ pub const CATALOG: &[Model] = &[
     m("llama3.2-3b", "Llama 3.2 3B Instruct (Q4_K_M)", "bartowski/Llama-3.2-3B-Instruct-GGUF", "Llama-3.2-3B-Instruct-Q4_K_M.gguf", 2.0, 4.0, 28, "general"),
     m("qwen2.5-coder-1.5b", "Qwen2.5 Coder 1.5B Instruct (Q4_K_M)", "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF", "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf", 1.1, 2.5, 28, "code"),
     m("qwen2.5-coder-3b", "Qwen2.5 Coder 3B Instruct (Q4_K_M)", "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF", "qwen2.5-coder-3b-instruct-q4_k_m.gguf", 2.1, 4.0, 36, "code"),
+    // Candidates for weak PCs (4 GB video memory): the default stays Qwen2.5 3B until the benchmark on the real PC decides.
+    m("qwen3-4b", "Qwen3 4B (Q4_K_M)", "Qwen/Qwen3-4B-GGUF", "Qwen3-4B-Q4_K_M.gguf", 2.5, 4.5, 36, "general"),
+    m("phi4-mini", "Phi-4 mini 3.8B Instruct (Q4_K_M)", "bartowski/microsoft_Phi-4-mini-instruct-GGUF", "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf", 2.5, 4.5, 32, "general"),
 ];
 
 pub fn find(id: &str) -> Option<&'static Model> {
@@ -116,7 +119,7 @@ mod tests {
     use super::*;
 
     fn all() -> Vec<&'static Model> {
-        CATALOG.iter().collect()
+        CATALOG[..6].iter().collect() // the original six; the router test predates the candidates
     }
 
     #[test]

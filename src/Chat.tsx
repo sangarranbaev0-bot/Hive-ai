@@ -477,7 +477,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         {error && (() => { const f = friendly(error); return <div className="err">{f.text}{f.raw && <details><summary>Подробности</summary><small>{f.raw}</small></details>}</div>; })()}
         {ctx && (
           <div className="ctx" title="Модели отправляется только то, что помещается в контекст (60% окна; остальное — ответ и инструменты). Размер локального контекста — в настройках.">
-            Контекст: ~{ctx[0]} из {Math.floor((ctx[1] * 6) / 10)} токенов{ctx[2] > 0 && ` · ${ctx[2]} старых сообщ. модель уже не видит`}
+            Контекст: ~{ctx[0]} из {Math.floor((ctx[1] * 6) / 10)} токенов{ctx[2] > 0 && ` · ${ctx[2]} старых сообщ. сжаты в краткую справку`}
           </div>
         )}
         <div className="composer">

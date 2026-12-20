@@ -166,14 +166,15 @@ pub fn est_tokens(s: &str) -> i64 {
 pub fn window(c: &Connection, chat: i64, budget: i64) -> R<(Vec<(String, String)>, i64, usize)> {
     let mut s = c.prepare("SELECT role, content FROM messages WHERE chat_id = ?1 ORDER BY id DESC")?;
     let all: Vec<(String, String)> = s.query_map(params![chat], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<R<_>>()?;
+    let main = budget * 85 / 100; // the rest is for the digest of what no longer fits
     let (mut used, mut out) = (0i64, Vec::new());
     for (i, (role, content)) in all.iter().enumerate() {
         let t = est_tokens(content);
-        if i > 0 && used + t > budget {
+        if i > 0 && used + t > main {
             break;
         }
-        let content = if i == 0 && t > budget {
-            let keep = (budget.max(1) * 4) as usize;
+        let content = if i == 0 && t > main {
+            let keep = (main.max(1) * 4) as usize;
             format!("{}\n[...сообщение обрезано под размер контекста]", content.chars().take(keep).collect::<String>())
         } else {
             content.clone()
@@ -183,7 +184,40 @@ pub fn window(c: &Connection, chat: i64, budget: i64) -> R<(Vec<(String, String)
     }
     let left_out = all.len() - out.len();
     out.reverse();
+    if left_out > 0 {
+        let note = digest(&all[out.len()..], budget * 15 / 100);
+        if !note.is_empty() {
+            used += est_tokens(&note);
+            match out.first_mut() {
+                Some((role, text)) if role == "user" => *text = format!("{note}\n\n{text}"),
+                _ => out.insert(0, ("user".into(), note)),
+            }
+        }
+    }
     Ok((out, used, left_out))
+}
+
+/// Short reference for the oldest messages that do not fit: one line each (newest of them first until `budget`
+/// tokens are used). shortcut: a plain cut of each message, not a model-written summary (a model call would slow
+/// weak PCs); upgrade to a real summary when a fast small model is always available.
+fn digest(old_newest_first: &[(String, String)], budget: i64) -> String {
+    let (mut lines, mut used) = (Vec::new(), 0i64);
+    for (role, content) in old_newest_first {
+        let first = content.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+        let cut: String = first.chars().take(120).collect();
+        let line = format!("- {}: {}{}", if role == "user" { "Пользователь" } else { "Ассистент" }, cut, if first.chars().count() > 120 { "…" } else { "" });
+        let t = est_tokens(&line);
+        if used + t > budget {
+            break;
+        }
+        used += t;
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    lines.reverse();
+    format!("[Краткая справка о начале разговора, сжата автоматически; полные сообщения больше не видны]\n{}", lines.join("\n"))
 }
 
 /// Deletes this message and every later one (edit or regenerate).
@@ -200,6 +234,23 @@ pub fn set_flag(c: &Connection, id: i64, flag: &str, on: bool) -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_messages_become_a_digest() {
+        let dir = std::env::temp_dir().join(format!("nexus-digest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = crate::db::open(&dir.join("t.db")).unwrap();
+        let id = create(&c).unwrap();
+        for k in 0..30 {
+            add(&c, id, if k % 2 == 0 { "user" } else { "assistant" }, &format!("сообщение номер {k} {}", "слово ".repeat(40)), None).unwrap();
+        }
+        let (out, used, left) = window(&c, id, 600).unwrap();
+        assert!(left > 0 && used <= 600, "left={left} used={used}");
+        assert!(out[0].1.contains("Краткая справка") && out[0].1.contains("Пользователь"), "{}", out[0].1);
+        assert!(out.last().unwrap().1.contains("номер 29"));
+        let (small, _, none) = window(&c, id, 100_000).unwrap();
+        assert!(none == 0 && small.len() == 30 && !small[0].1.contains("Краткая справка"));
+    }
 
     #[test]
     fn titles_are_short_and_clean() {
@@ -246,8 +297,8 @@ mod tests {
         }
         // each message is 54 chars = 14 + 4 = 18 tokens
         let (w, used, out) = window(&c, id, 80).unwrap();
-        assert_eq!((w.len(), out), (4, 6));
-        assert!(used <= 80 && w[3].1.contains("номер 9"));
+        assert_eq!((w.len(), out), (3, 7));
+        assert!(used <= 80 && w[2].1.contains("номер 9"));
         // one huge last message is kept, but cut
         add(&c, id, "user", &"я".repeat(4000), None).unwrap();
         let (w, _, _) = window(&c, id, 80).unwrap();
