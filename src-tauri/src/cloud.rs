@@ -92,7 +92,7 @@ impl Backend {
                 for m in std::iter::once(p.model.as_str()).chain(backups) {
                     let b = Backend::Cloud(Provider { model: m.to_string(), fallbacks: String::new(), ..p.clone() }, key.clone());
                     last = b.stream_one(history, o, stop, &mut on_token).await;
-                    let retry = last.1.as_deref().is_some_and(|e| !e.starts_with("401")) && last.0.is_empty() && !stop.load(SeqCst);
+                    let retry = !last.1.as_deref().is_some_and(|e| e.starts_with("401")) && last.0.is_empty() && !stop.load(SeqCst);
                     if !retry {
                         break;
                     }
@@ -144,11 +144,16 @@ impl Backend {
             Ok(r) => r,
             Err(e) => return (out, Some(e)),
         };
+        // a router can answer 200 and put the real failure into the stream
+        let mut api_err: Option<String> = None;
         let r = read_sse(resp, stop, |d| {
             if d == "[DONE]" {
                 return false;
             }
             let Ok(v) = serde_json::from_str::<Value>(d) else { return true };
+            if let Some(m) = v["error"]["message"].as_str().or(v["error"].as_str()) {
+                api_err = Some(m.chars().take(200).collect());
+            }
             let t = if anthropic {
                 if v["type"] == "message_stop" {
                     return false;
@@ -165,7 +170,8 @@ impl Backend {
             true
         })
         .await;
-        (out, r.err())
+        let e = r.err().or_else(|| if out.is_empty() && !stop.load(SeqCst) { Some(api_err.unwrap_or_else(|| "модель вернула пустой ответ".into())) } else { None });
+        (out, e)
     }
 }
 
