@@ -2207,8 +2207,49 @@ fn autostart_set(on: bool) -> Result<(), String> {
     shell::autostart_set(on)
 }
 
+/// The `game://` page for the preview: files of the project folder, served as their own origin so that the game's inline scripts
+/// are not blocked by the app's strict CSP (a srcdoc frame would inherit it).
+const GAME_SHIM: &str = r#"<script>addEventListener("error",e=>parent.postMessage({pe:e.message+" (строка "+e.lineno+")"},"*"));try{localStorage.getItem("x")}catch(e){for(const k of["localStorage","sessionStorage"]){const m={};Object.defineProperty(window,k,{value:{getItem:x=>x in m?m[x]:null,setItem:(x,v)=>{m[x]=String(v)},removeItem:x=>{delete m[x]},clear:()=>{for(const x in m)delete m[x]},key:i=>Object.keys(m)[i]??null,get length(){return Object.keys(m).length}}})}}</script>"#;
+
+fn game_file(root: &std::path::Path, uri_path: &str) -> Result<(Vec<u8>, &'static str), String> {
+    let rel = uri_path.trim_start_matches('/').replace("%20", " ");
+    let rel = if rel.is_empty() { "index.html" } else { rel.as_str() };
+    let path = code::safe(root, rel)?;
+    let mut data = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "svg" => "image/svg+xml",
+        "gif" => "image/gif",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "wasm" => "application/wasm",
+        _ => "application/octet-stream",
+    };
+    if mime.starts_with("text/html") {
+        let html = String::from_utf8_lossy(&data).to_string();
+        let at = html.to_ascii_lowercase().find("<head").and_then(|i| html[i..].find('>').map(|j| i + j + 1)).unwrap_or(0);
+        data = format!("{}{GAME_SHIM}{}", &html[..at], &html[at..]).into_bytes();
+    }
+    Ok((data, mime))
+}
+
 pub fn run() {
     tauri::Builder::default()
+        .register_uri_scheme_protocol("game", |ctx, req| {
+            let reply = |code: u16, mime: &str, body: Vec<u8>| tauri::http::Response::builder().status(code).header("Content-Type", mime).header("Cache-Control", "no-store").body(body).unwrap_or_default();
+            let db = ctx.app_handle().state::<Db>();
+            match code_root(&db).and_then(|r| game_file(&r, req.uri().path())) {
+                Ok((body, mime)) => reply(200, mime, body),
+                Err(e) => reply(404, "text/plain; charset=utf-8", e.into_bytes()),
+            }
+        })
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -2282,5 +2323,25 @@ mod portable_tests {
         assert!(super::portable_in(&d).is_none());
         std::fs::write(d.join("portable.txt"), "").unwrap();
         assert_eq!(super::portable_in(&d), Some(d.join("data")));
+    }
+}
+
+#[cfg(test)]
+mod game_tests {
+    use super::*;
+
+    #[test]
+    fn game_page_is_served_with_shim_and_stays_inside_the_folder() {
+        let d = std::env::temp_dir().join(format!("hive-game-{}", code::now()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("index.html"), "<!DOCTYPE html><html><head><title>x</title></head><body></body></html>").unwrap();
+        std::fs::write(d.join("game.js"), "1").unwrap();
+        let (body, mime) = game_file(&d, "/").unwrap();
+        let t = String::from_utf8(body).unwrap();
+        assert!(mime.starts_with("text/html") && t.starts_with("<!DOCTYPE html><html><head>") && t.contains("sessionStorage"));
+        assert_eq!(game_file(&d, "/game.js").unwrap().1, "text/javascript; charset=utf-8");
+        assert!(game_file(&d, "/../secret").is_err());
+        assert!(game_file(&d, "/nope.js").is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
