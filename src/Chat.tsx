@@ -9,6 +9,7 @@ import Settings from "./Settings";
 import Mcp from "./Mcp";
 import Plugins, { Plugin } from "./Plugins";
 import Benchmark from "./Benchmark";
+import Agent from "./Agent";
 import CodeWorkspace, { Diff } from "./CodeWorkspace";
 
 type ChatItem = { id: number; title: string; provider_id: number | null; effort: number; length: string; auto_model: boolean; persona: number | null; favorite: boolean };
@@ -38,6 +39,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const [showPl, setShowPl] = useState(false);
   const [showBench, setShowBench] = useState(false);
   const [showCode, setShowCode] = useState(false);
+  const [showAgent, setShowAgent] = useState(false);
   const [personas, setPersonas] = useState<Plugin[]>([]);
   const [pendingPersona, setPendingPersona] = useState<number | null>(null);
   const [archived, setArchived] = useState(false);
@@ -235,6 +237,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         </div>
         <button onClick={() => setShowSet(true)}>Настройки</button>
         <button onClick={() => setShowModels(true)}>Модели</button>
+        <button onClick={() => setShowAgent(true)}>Автономный агент</button>
         <button onClick={() => setShowCode(true)}>Программирование</button>
         <button onClick={() => setShowBench(true)}>Бенчмарк моделей</button>
         <button onClick={() => setShowMcp(true)}>Инструменты MCP</button>
@@ -324,6 +327,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         </div>
       </section>
       {showSet && <Settings theme={theme} setTheme={setTheme} onClose={() => { setShowSet(false); void loadDefaults(); }} />}
+      {showAgent && <Agent onClose={() => setShowAgent(false)} />}
       {showCode && <CodeWorkspace dark={document.documentElement.dataset.theme === "dark" || (document.documentElement.dataset.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches)} onClose={() => setShowCode(false)} />}
       {showBench && <Benchmark onClose={() => setShowBench(false)} />}
       {showPl && <Plugins onClose={() => { setShowPl(false); void loadPersonas(); }} />}

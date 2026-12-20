@@ -113,6 +113,21 @@ const MIGRATIONS: &[&str] = &[
         new TEXT,
         author TEXT NOT NULL
      );",
+    "CREATE TABLE agent_runs (
+        id INTEGER PRIMARY KEY,
+        ts INTEGER NOT NULL,
+        task TEXT NOT NULL,
+        autonomy TEXT NOT NULL,
+        root TEXT,
+        start_hist INTEGER NOT NULL DEFAULT 0
+     );
+     CREATE TABLE agent_log (
+        id INTEGER PRIMARY KEY,
+        run_id INTEGER NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+        ts INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        text TEXT NOT NULL
+     );",
 ];
 
 #[derive(Serialize)]

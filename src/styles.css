@@ -101,3 +101,7 @@ table.bench th,table.bench td{border-bottom:1px solid var(--line);padding:4px 6p
 pre.diff{white-space:pre-wrap;font-size:12px;margin:0;max-height:50vh;overflow:auto}
 .diff .add{background:rgba(60,170,100,.18)}.diff .del{background:rgba(210,80,80,.18)}
 .alog pre{white-space:pre-wrap;margin:0 0 6px;font-size:12px}.alog.say pre{font-family:inherit}.alog.error{color:#d05a5a}
+
+.plan{margin:0;padding-left:20px;font-size:13px}.plan .done{opacity:.6;text-decoration:line-through}
+button.stop{background:#c0392b;color:#fff;border-color:#c0392b;font-weight:600}
+.panel.agent{overflow:auto}

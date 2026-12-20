@@ -1,3 +1,4 @@
+mod agent;
 mod benchmark;
 mod chat;
 mod cloud;
@@ -172,7 +173,7 @@ fn hw_notice_take(db: State<Db>) -> Res<Option<String>> {
     Ok(n)
 }
 
-const SETTING_KEYS: &[&str] = &["default_effort", "default_length", "gpu_mode", "auto_cloud", "mcp_in_chat", "ctx_size"];
+const SETTING_KEYS: &[&str] = &["default_effort", "default_length", "gpu_mode", "auto_cloud", "mcp_in_chat", "ctx_size", "agent_allow"];
 
 #[tauri::command]
 fn setting_get(db: State<Db>, key: String) -> Res<String> {
@@ -190,6 +191,7 @@ fn setting_set(db: State<Db>, key: String, value: String) -> Res<()> {
         "gpu_mode" => ["auto", "cpu"].contains(&value.as_str()),
         "auto_cloud" => value.is_empty() || value.parse::<i64>().is_ok(),
         "mcp_in_chat" => ["0", "1"].contains(&value.as_str()),
+        "agent_allow" => value.len() <= 2000,
         "ctx_size" => ["2048", "4096", "8192", "16384", "32768"].contains(&value.as_str()),
         _ => false,
     };
@@ -583,6 +585,7 @@ fn mcp_log(db: State<Db>) -> Res<Vec<mcp::LogRow>> {
 }
 
 /// Where a tool comes from: an MCP server, the built-in skill loader, or an OpenAPI plugin.
+#[derive(Clone)]
 enum Src {
     Mcp(mcp::Server),
     Skills,
@@ -778,42 +781,156 @@ async fn code_shell(db: State<'_, Db>, line: String) -> Res<String> {
     code::shell(&code_root(&db)?, &line).await
 }
 
-static CODE_STOP: AtomicBool = AtomicBool::new(false);
+// ---- Autonomous agent ----
+
+struct AgentCtl {
+    running: AtomicBool,
+    stop: AtomicBool,
+    paused: AtomicBool,
+    effort: std::sync::atomic::AtomicI64,
+    /// extra messages from the user, delivered before the next step
+    notes: Mutex<Vec<String>>,
+    /// model of the next step: None = local, Some(id) = provider
+    provider: Mutex<Option<i64>>,
+    plan: Mutex<Vec<(String, bool)>>,
+}
+
+static AGENT: AgentCtl = AgentCtl {
+    running: AtomicBool::new(false),
+    stop: AtomicBool::new(false),
+    paused: AtomicBool::new(false),
+    effort: std::sync::atomic::AtomicI64::new(3),
+    notes: Mutex::new(Vec::new()),
+    provider: Mutex::new(None),
+    plan: Mutex::new(Vec::new()),
+};
 
 #[tauri::command]
-fn code_agent_stop() {
-    CODE_STOP.store(true, SeqCst);
+fn agent_stop() {
+    AGENT.stop.store(true, SeqCst);
+    AGENT.paused.store(false, SeqCst);
 }
 
-fn code_tools() -> Vec<(String, Value)> {
-    let t = |name: &str, d: &str, params: &[&str]| {
+#[tauri::command]
+fn agent_pause(on: bool) {
+    AGENT.paused.store(on, SeqCst);
+}
+
+/// Changes the task on the fly: the text reaches the model before its next step.
+#[tauri::command]
+fn agent_note(text: String) {
+    if let Ok(mut g) = AGENT.notes.lock() {
+        g.push(text);
+    }
+}
+
+/// Model and AI Effort for the following steps.
+#[tauri::command]
+fn agent_config(provider_id: Option<i64>, effort: i64) {
+    if let Ok(mut g) = AGENT.provider.lock() {
+        *g = provider_id;
+    }
+    AGENT.effort.store(effort.clamp(1, 5), SeqCst);
+}
+
+#[tauri::command]
+fn agent_state() -> (bool, bool, Vec<(String, bool)>) {
+    (AGENT.running.load(SeqCst), AGENT.paused.load(SeqCst), AGENT.plan.lock().map(|g| g.clone()).unwrap_or_default())
+}
+
+#[tauri::command]
+fn agent_runs(db: State<Db>) -> Res<Vec<(i64, i64, String, String)>> {
+    let c = conn(&db)?;
+    let mut s = c.prepare("SELECT id, ts, task, autonomy FROM agent_runs ORDER BY id DESC LIMIT 30").map_err(err)?;
+    let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    Ok(v)
+}
+
+#[tauri::command]
+fn agent_log(db: State<Db>, run_id: i64) -> Res<Vec<(String, String)>> {
+    let c = conn(&db)?;
+    let mut s = c.prepare("SELECT kind, text FROM agent_log WHERE run_id = ?1 ORDER BY id").map_err(err)?;
+    let v = s.query_map([run_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    Ok(v)
+}
+
+/// Undoes every file change the agent made in this run (newest first). Returns how many.
+#[tauri::command]
+fn agent_undo(db: State<Db>, run_id: i64) -> Res<usize> {
+    let c = conn(&db)?;
+    let (root, start): (Option<String>, i64) = c.query_row("SELECT root, start_hist FROM agent_runs WHERE id = ?1", [run_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+    let root = PathBuf::from(root.ok_or("У этого запуска не было папки проекта")?);
+    code::undo_agent_since(&c, &root, start)
+}
+
+fn agent_tools(with_files: bool) -> Vec<(String, Value)> {
+    let t = |srv: &str, name: &str, d: &str, params: &[&str]| {
         let props: serde_json::Map<String, Value> = params.iter().map(|p| (p.to_string(), json!({}))).collect();
-        ("code".to_string(), json!({ "name": name, "description": d, "inputSchema": { "type": "object", "properties": props } }))
+        (srv.to_string(), json!({ "name": name, "description": d, "inputSchema": { "type": "object", "properties": props } }))
     };
-    vec![
-        t("list_files", "Список файлов и папок (path: папка относительно корня, пусто = корень)", &["path"]),
-        t("read_file", "Прочитать файл", &["path"]),
-        t("write_file", "Создать или полностью заменить файл (пользователь увидит diff и подтвердит)", &["path", "content"]),
-        t("search", "Найти текст по всем файлам проекта", &["query"]),
-        t("run_command", "Выполнить команду в корне проекта, например тесты (пользователь подтвердит)", &["command"]),
-    ]
+    let mut v = vec![
+        t("agent", "set_plan", "Записать или заменить план: steps — список коротких шагов", &["steps"]),
+        t("agent", "step_done", "Отметить шаг плана выполненным (index с 1)", &["index"]),
+    ];
+    if with_files {
+        v.extend([
+            t("code", "list_files", "Список файлов и папок (path: папка относительно корня, пусто = корень)", &["path"]),
+            t("code", "read_file", "Прочитать файл", &["path"]),
+            t("code", "write_file", "Создать или полностью заменить файл (пиши файл целиком)", &["path", "content"]),
+            t("code", "search", "Найти текст по всем файлам проекта", &["query"]),
+            t("code", "run_command", "Выполнить команду в корне проекта, например тесты", &["command"]),
+        ]);
+    }
+    v
 }
 
-/// One tool call of the Coding Agent. Writes and commands need the user's approval; the diff is shown first.
-async fn code_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: &std::path::Path, tool: &str, args: &Value) -> Result<String, String> {
+/// Built-in tools of the agent (plan and project files). Approval depends on the autonomy level.
+async fn agent_own_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: Option<&std::path::Path>, level: agent::Level, tool: &str, args: &Value) -> Result<String, String> {
+    use agent::Kind;
     let s = |k: &str| args[k].as_str().unwrap_or("").to_string();
+    let ask = |kind: Kind, allowed: bool| agent::needs_ask(level, kind, allowed);
     match tool {
-        "list_files" => Ok(code::tree(root, &s("path"))?.iter().map(|e| format!("{}{}", e.name, if e.dir { "/" } else { "" })).collect::<Vec<_>>().join("\n")),
-        "read_file" => code::read(root, &s("path")).map(|t| t.chars().take(12_000).collect()),
-        "search" => Ok(code::search(root, &s("query"))?.iter().take(40).map(|(f, n, t)| format!("{f}:{n}: {t}")).collect::<Vec<_>>().join("\n")),
+        "set_plan" => {
+            let steps: Vec<String> = args["steps"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            if steps.is_empty() {
+                return Err("steps должен быть списком строк".into());
+            }
+            *AGENT.plan.lock().map_err(|e| e.to_string())? = steps.iter().map(|x| (x.clone(), false)).collect();
+            return Ok("План записан".into());
+        }
+        "step_done" => {
+            let i = args["index"].as_u64().or_else(|| args["index"].as_str().and_then(|x| x.parse().ok())).unwrap_or(0) as usize;
+            let mut g = AGENT.plan.lock().map_err(|e| e.to_string())?;
+            return match g.get_mut(i.wrapping_sub(1)) {
+                Some(st) => {
+                    st.1 = true;
+                    Ok("Отмечено".into())
+                }
+                None => Err("Нет такого шага".into()),
+            };
+        }
+        _ => {}
+    }
+    let root = root.ok_or("Папка проекта не выбрана (откройте её в окне «Программирование»)")?;
+    match tool {
+        "list_files" | "read_file" | "search" => {
+            if ask(Kind::Read, true) && !mcp.ask(app, "Агент", tool, args).await {
+                return Err("Отклонено пользователем".into());
+            }
+            match tool {
+                "list_files" => Ok(code::tree(root, &s("path"))?.iter().map(|e| format!("{}{}", e.name, if e.dir { "/" } else { "" })).collect::<Vec<_>>().join("\n")),
+                "read_file" => code::read(root, &s("path")).map(|t| t.chars().take(12_000).collect()),
+                _ => Ok(code::search(root, &s("query"))?.iter().take(40).map(|(f, n, t)| format!("{f}:{n}: {t}")).collect::<Vec<_>>().join("\n")),
+            }
+        }
         "write_file" => {
             let (path, content) = (s("path"), s("content"));
-            let old = code::read(root, &path).unwrap_or_default();
-            let d = code::diff(&old, &content);
+            code::safe(root, &path)?;
+            let d = code::diff(&code::read(root, &path).unwrap_or_default(), &content);
             if d.is_empty() {
                 return Ok("Файл уже содержит этот текст".into());
             }
-            if !mcp.ask(app, "Coding Agent", "Изменить файл", &json!({ "path": path, "diff": d })).await {
+            if ask(Kind::Write, true) && !mcp.ask(app, "Агент", "Изменить файл", &json!({ "path": path, "diff": d })).await {
                 return Err("Изменение отклонено пользователем".into());
             }
             code::write(&*conn(db)?, root, &path, &content, "агент")?;
@@ -821,7 +938,8 @@ async fn code_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: &std::path::P
         }
         "run_command" => {
             let cmd = s("command");
-            if !mcp.ask(app, "Coding Agent", "Выполнить команду", &json!({ "command": cmd })).await {
+            let allow = db::get(&*conn(db)?, "agent_allow").filter(|a| !a.trim().is_empty()).unwrap_or_else(|| agent::DEFAULT_ALLOW.to_string());
+            if ask(Kind::Command, agent::command_allowed(&cmd, &allow)) && !mcp.ask(app, "Агент", "Выполнить команду", &json!({ "command": cmd })).await {
                 return Err("Команда отклонена пользователем".into());
             }
             code::shell(root, &cmd).await
@@ -830,72 +948,153 @@ async fn code_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: &std::path::P
     }
 }
 
-/// The Coding Agent: studies the project, plans, edits files, runs tests and reports, with the model's text tool protocol.
-/// At most 15 steps. Progress goes to the UI as `code-agent` events.
-#[tauri::command]
-async fn code_agent(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>, mcp: State<'_, mcp::Mcp>, task: String, provider_id: Option<i64>) -> Res<()> {
-    CODE_STOP.store(false, SeqCst);
-    let root = code_root(&db)?;
-    let say = |kind: &str, text: &str| {
-        let _ = app.emit("code-agent", json!({ "kind": kind, "text": text }));
-    };
-    let (backend, cloud_p) = match provider_id {
+/// The model of the next step: the local one that is running, or a provider that may be used right now.
+fn agent_backend(db: &Db, srv: &runtime::Server, provider: Option<i64>) -> Res<(cloud::Backend, Option<providers::Provider>)> {
+    match provider {
         Some(id) => {
-            let c = conn(&db)?;
+            let c = conn(db)?;
             let p = providers::get(&c, id).map_err(err)?;
             usable(&c, &p)?;
-            (cloud::Backend::Cloud(p.clone(), secrets::get(p.id)), Some(p))
+            Ok((cloud::Backend::Cloud(p.clone(), secrets::get(p.id)), Some(p)))
         }
-        None => {
-            if !srv.alive() {
-                return Err("Модель не запущена".into());
-            }
-            (cloud::Backend::Local(srv.port.load(SeqCst)), None)
-        }
+        None if srv.alive() => Ok((cloud::Backend::Local(srv.port.load(SeqCst)), None)),
+        None => Err("Модель не запущена".into()),
+    }
+}
+
+/// The autonomous agent: plans, picks tools (project files, commands, MCP, skills, OpenAPI plugins), acts, checks and reports.
+/// The autonomy level decides what needs a confirmation; every step goes to the persistent log; STOP works at any moment.
+#[tauri::command]
+async fn agent_run(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>, mcp: State<'_, mcp::Mcp>, task: String, autonomy: String, provider_id: Option<i64>, effort: i64) -> Res<()> {
+    if AGENT.running.swap(true, SeqCst) {
+        return Err("Агент уже работает".into());
+    }
+    AGENT.stop.store(false, SeqCst);
+    AGENT.paused.store(false, SeqCst);
+    AGENT.plan.lock().map_err(err)?.clear();
+    agent_config(provider_id, effort);
+    let r = agent_loop(&app, &db, &srv, &mcp, &task, agent::level(&autonomy), &autonomy).await;
+    AGENT.running.store(false, SeqCst);
+    r
+}
+
+async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::Mcp, task: &str, level: agent::Level, autonomy: &str) -> Res<()> {
+    let root = db::get(&*conn(db)?, "code_root").filter(|p| !p.is_empty() && std::path::Path::new(p).is_dir()).map(PathBuf::from);
+    let run_id = {
+        let c = conn(db)?;
+        let start = root.as_deref().map_or(0, |r| code::last_id(&c, r));
+        c.execute("INSERT INTO agent_runs(id, ts, task, autonomy, root, start_hist) VALUES (?1,?1,?2,?3,?4,?5)", rusqlite::params![code::now(), task, autonomy, root.as_ref().map(|r| r.to_string_lossy().to_string()), start]).map_err(err)?;
+        c.last_insert_rowid()
     };
-    let budget = ctx_size(&*conn(&db)?, cloud_p.is_some()) * 6 / 10;
-    let tools = code_tools();
-    let system = format!(
-        "Ты Coding Agent. Работаешь в папке проекта пользователя, пути указывай относительно её корня. Порядок: изучи проект (list_files, read_file), коротко напиши план, вноси изменения через write_file (пиши файл целиком), запусти тесты через run_command, при ошибках исправь и повтори. Не выдумывай содержимое файлов: сначала прочитай. Когда закончишь, дай короткий отчёт без вызова инструментов.\n\n{}",
-        mcp::tool_prompt(&tools)
+    let lg = |kind: &str, text: &str| {
+        if let Ok(c) = conn(db) {
+            let _ = c.execute("INSERT INTO agent_log(run_id, ts, kind, text) VALUES (?1,?2,?3,?4)", rusqlite::params![run_id, code::now(), kind, text]);
+        }
+        let _ = app.emit("agent", json!({ "run_id": run_id, "kind": kind, "text": text }));
+    };
+    lg("start", &format!("Задача: {task}\nУровень: {autonomy}"));
+    let (ext, skills) = collect_tools(db, mcp, &|t| lg("status", t)).await?;
+    let own = agent_tools(root.is_some());
+    let mut list: Vec<(String, Value)> = own.clone();
+    list.extend(ext.iter().map(|(n, _, t)| (n.clone(), t.clone())));
+    let mut system = format!(
+        "Ты автономный агент. Порядок работы: пойми цель, изучи контекст, составь план (set_plan), выполняй шаги нужными инструментами, после каждого важного шага проверяй результат, отмечай выполненное (step_done), при ошибке найди причину и исправь. Не выдумывай содержимое файлов и результаты: сначала читай и проверяй. Если действие можно выполнить подключённым инструментом (MCP, плагин), используй его. За раз один вызов инструмента. Когда цель достигнута или дальше идти нельзя, дай короткий итог без вызова инструментов.\n\n{}",
+        mcp::tool_prompt(&list)
     );
-    let o = cloud::Opts { system: Some(system), max_tokens: Some(3000), temperature: 0.2 };
+    if !skills.is_empty() {
+        system.push_str("\n\n");
+        system.push_str(&plugins::skill_prompt(&skills));
+    }
     let mut history = vec![json!({ "role": "user", "content": task })];
-    for step in 0..15 {
-        if CODE_STOP.load(SeqCst) {
-            say("done", "Остановлено");
+    let mut step = 0;
+    loop {
+        let effort = AGENT.effort.load(SeqCst);
+        let (max_steps, temp) = agent::limits(effort);
+        if step >= max_steps {
+            lg("done", &format!("Достигнут предел шагов ({max_steps}) для AI Effort {effort}"));
             return Ok(());
         }
+        while AGENT.paused.load(SeqCst) && !AGENT.stop.load(SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+        if AGENT.stop.load(SeqCst) {
+            lg("done", "Остановлено");
+            return Ok(());
+        }
+        let notes: Vec<String> = AGENT.notes.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
+        for n in notes {
+            lg("note", &n);
+            history.push(json!({ "role": "user", "content": format!("Уточнение от пользователя: {n}") }));
+        }
+        step += 1;
+        let provider = AGENT.provider.lock().map(|g| *g).unwrap_or(None);
+        let (backend, cloud_p) = match agent_backend(db, srv, provider) {
+            Ok(b) => b,
+            Err(e) => {
+                lg("error", &e);
+                return Err(e);
+            }
+        };
+        let budget = ctx_size(&*conn(db)?, cloud_p.is_some()) * 6 / 10;
         // the oldest steps drop out when the context is full (the task itself stays)
         while history.len() > 2 && history.iter().map(|m| providers::est_tokens(m["content"].as_str().unwrap_or(""))).sum::<i64>() > budget {
             history.remove(1);
         }
-        say("status", &format!("Шаг {} из 15…", step + 1));
-        let (out, fail) = backend.stream(&history, &o, &CODE_STOP, |_| {}).await;
-        if let (Some(p), true) = (&cloud_p, !out.is_empty()) {
+        lg("status", &format!("Шаг {step} из {max_steps} · {}", cloud_p.as_ref().map_or("локальная модель".to_string(), |p| p.name.clone())));
+        let o = cloud::Opts { system: Some(system.clone()), max_tokens: Some(3000), temperature: temp };
+        let (out, fail) = backend.stream(&history, &o, &AGENT.stop, |_| {}).await;
+        if let (Some(p), false) = (&cloud_p, out.is_empty()) {
             let tin: i64 = history.iter().map(|m| providers::est_tokens(m["content"].as_str().unwrap_or(""))).sum();
-            let _ = providers::add_usage(&*conn(&db)?, p, tin, providers::est_tokens(&out));
+            let _ = providers::add_usage(&*conn(db)?, p, tin, providers::est_tokens(&out));
+        }
+        if AGENT.stop.load(SeqCst) {
+            lg("done", "Остановлено");
+            return Ok(());
         }
         if let Some(e) = fail {
-            say("error", &e);
+            lg("error", &e);
             return Err(e);
         }
-        say("say", &out);
-        let Some((_, tool, args)) = mcp::parse_tool_call(&out) else {
-            say("done", "Готово");
+        lg("say", &out);
+        let Some((sname, tname, args)) = mcp::parse_tool_call(&out) else {
+            lg("done", "Готово");
             return Ok(());
         };
-        say("tool", &format!("{tool} {}", args.to_string().chars().take(200).collect::<String>()));
-        let result = match code_tool(&app, &db, &mcp, &root, &tool, &args).await {
-            Ok(r) => r,
-            Err(e) => format!("Ошибка: {e}"),
+        lg("tool", &format!("{sname}/{tname} {}", args.to_string().chars().take(300).collect::<String>()));
+        let result = if own.iter().any(|(n, t)| *n == sname && t["name"] == tname) {
+            agent_own_tool(app, db, mcp, root.as_deref(), level, &tname, &args).await
+        } else {
+            match ext.iter().find(|(n, _, t)| *n == sname && t["name"] == tname) {
+                Some((n, src, t)) => {
+                    let miss = plugins::missing_required(&t["inputSchema"], &args);
+                    if !miss.is_empty() {
+                        Err(format!("Не хватает параметров: {}. Повтори вызов с ними", miss.join(", ")))
+                    } else if level == agent::Level::Assisted && !mcp.ask(app, n, &tname, &args).await {
+                        Err("Вызов отклонён пользователем".to_string())
+                    } else {
+                        // in ASSISTED the question was already asked above, the tool's own "ask" setting must not repeat it
+                        let mut src = src.clone();
+                        if level == agent::Level::Assisted {
+                            match &mut src {
+                                Src::Mcp(s) => s.approve = "auto".into(),
+                                Src::Api(p) => p.approve = "auto".into(),
+                                Src::Skills => {}
+                            }
+                        }
+                        run_src(app, db, mcp, n, &src, &tname, args.clone()).await
+                    }
+                }
+                None => Err("Такого инструмента нет".to_string()),
+            }
         };
-        say("result", &result.chars().take(1500).collect::<String>());
+        let body: String = result.unwrap_or_else(|e| format!("Ошибка: {e}")).chars().take(6000).collect();
+        lg("result", &body.chars().take(1500).collect::<String>());
+        if let Ok(g) = AGENT.plan.lock() {
+            let _ = app.emit("agent", json!({ "run_id": run_id, "kind": "plan", "text": serde_json::to_string(&*g).unwrap_or_default() }));
+        }
         history.push(json!({ "role": "assistant", "content": out }));
-        history.push(json!({ "role": "user", "content": format!("Результат {tool}:\n{}", result.chars().take(6000).collect::<String>()) }));
+        history.push(json!({ "role": "user", "content": format!("[Результат {sname}/{tname}]\n{body}") }));
     }
-    say("done", "Достигнут предел в 15 шагов");
-    Ok(())
 }
 
 static BENCH_STOP: AtomicBool = AtomicBool::new(false);
@@ -1043,6 +1242,33 @@ async fn bench_run(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
     Ok(())
 }
 
+/// Tools of enabled MCP servers, skills and OpenAPI plugins, as (source name, source, tool description); and the enabled skills.
+async fn collect_tools(db: &Db, mcp: &mcp::Mcp, status: &impl Fn(&str)) -> Res<(Vec<(String, Src, Value)>, Vec<plugins::Plugin>)> {
+    let mut tools: Vec<(String, Src, Value)> = vec![];
+    let (servers, pls): (Vec<mcp::Server>, Vec<plugins::Plugin>) = {
+        let c = conn(db)?;
+        let servers = if db::get(&c, "mcp_in_chat").as_deref() == Some("0") { vec![] } else { mcp::list(&c).map_err(err)?.into_iter().filter(|s| s.enabled).collect() };
+        (servers, plugins::list(&c).map_err(err)?.into_iter().filter(|p| p.enabled).collect())
+    };
+    for s in servers {
+        match mcp.client(&s).await {
+            Ok(c) => tools.extend(c.tools.iter().map(|t| (s.name.clone(), Src::Mcp(s.clone()), t.clone()))),
+            Err(e) => {
+                mcp.drop_client(s.id);
+                status(&format!("Сервер MCP «{}» недоступен: {e}", s.name));
+            }
+        }
+    }
+    let skills: Vec<plugins::Plugin> = pls.iter().filter(|p| p.kind == "skill").cloned().collect();
+    if !skills.is_empty() {
+        tools.push(("skills".into(), Src::Skills, json!({ "name": "load_skill", "description": "Загружает инструкции навыка по имени", "inputSchema": { "type": "object", "properties": { "name": {} }, "required": ["name"] } })));
+    }
+    for p in pls.iter().filter(|p| p.kind == "openapi") {
+        tools.extend(plugins::tools(p).into_iter().map(|t| (p.name.clone(), Src::Api(p.clone()), t)));
+    }
+    Ok((tools, skills))
+}
+
 #[tauri::command]
 async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>, mcp: State<'_, mcp::Mcp>, chat_id: i64, text: String) -> Res<()> {
     let status = |s: &str| {
@@ -1116,30 +1342,11 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
 
     // Tools of enabled MCP servers, skills and OpenAPI plugins are offered to any model as a text protocol
     // (a ```tool block); the user approves each call.
-    let mut tools: Vec<(String, Src, Value)> = vec![];
-    let (servers, pls, persona): (Vec<mcp::Server>, Vec<plugins::Plugin>, Option<String>) = {
+    let persona = {
         let c = conn(&db)?;
-        let servers = if db::get(&c, "mcp_in_chat").as_deref() == Some("0") { vec![] } else { mcp::list(&c).map_err(err)?.into_iter().filter(|s| s.enabled).collect() };
-        let pls: Vec<_> = plugins::list(&c).map_err(err)?.into_iter().filter(|p| p.enabled).collect();
-        let persona = chat::persona_of(&c, chat_id).map_err(err)?.and_then(|id| plugins::get(&c, id).ok()).filter(|p| p.kind == "gpt" && p.enabled).map(|p| p.body);
-        (servers, pls, persona)
+        chat::persona_of(&c, chat_id).map_err(err)?.and_then(|id| plugins::get(&c, id).ok()).filter(|p| p.kind == "gpt" && p.enabled).map(|p| p.body)
     };
-    for s in servers {
-        match mcp.client(&s).await {
-            Ok(c) => tools.extend(c.tools.iter().map(|t| (s.name.clone(), Src::Mcp(s.clone()), t.clone()))),
-            Err(e) => {
-                mcp.drop_client(s.id);
-                status(&format!("Сервер MCP «{}» недоступен: {e}", s.name));
-            }
-        }
-    }
-    let skills: Vec<plugins::Plugin> = pls.iter().filter(|p| p.kind == "skill").cloned().collect();
-    if !skills.is_empty() {
-        tools.push(("skills".into(), Src::Skills, json!({ "name": "load_skill", "description": "Загружает инструкции навыка по имени", "inputSchema": { "type": "object", "properties": { "name": {} }, "required": ["name"] } })));
-    }
-    for p in pls.iter().filter(|p| p.kind == "openapi") {
-        tools.extend(plugins::tools(p).into_iter().map(|t| (p.name.clone(), Src::Api(p.clone()), t)));
-    }
+    let (tools, skills) = collect_tools(&db, &mcp, &status).await?;
     let mut parts: Vec<String> = persona.into_iter().collect();
     parts.extend(len_sys.map(str::to_string));
     if !skills.is_empty() {
@@ -1234,7 +1441,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, code_agent, code_agent_stop, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())

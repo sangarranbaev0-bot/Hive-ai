@@ -2,13 +2,15 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Provider } from "./Providers";
 
+const DEFAULT_ALLOW = "npm test\nnpm run build\ncargo test\ncargo check\npytest\npython -m pytest\ngit status\ngit diff\ngit log";
+
 export default function Settings({ theme, setTheme, onClose }: { theme: string; setTheme: (t: string) => void; onClose: () => void }) {
   const [v, setV] = useState<Record<string, string>>({});
   const [providers, setProviders] = useState<Provider[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    void Promise.all(["default_effort", "default_length", "gpu_mode", "auto_cloud", "ctx_size"].map(async (k) => [k, await invoke<string>("setting_get", { key: k })] as const)).then((r) => setV(Object.fromEntries(r)));
+    void Promise.all(["default_effort", "default_length", "gpu_mode", "auto_cloud", "ctx_size", "agent_allow"].map(async (k) => [k, await invoke<string>("setting_get", { key: k })] as const)).then((r) => setV(Object.fromEntries(r)));
     void invoke<Provider[]>("provider_list").then(setProviders);
   }, []);
 
@@ -72,6 +74,10 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
             </select>
           </label>
           <small>Больше контекст — длиннее память чата, но больше оперативной памяти. Старые сообщения, которые не влезли, не отправляются модели. Применится при следующем запуске модели.</small>
+          <label>Команды, которые автономный агент выполняет сам
+            <textarea rows={4} value={v.agent_allow || DEFAULT_ALLOW} onChange={(e) => setV({ ...v, agent_allow: e.target.value })} onBlur={(e) => void put("agent_allow", e.target.value)} />
+          </label>
+          <small>Одна команда в строке; подходит команда целиком или с аргументами. Цепочки (; && | &gt;) не разрешаются никогда. Работает только на уровне «Автономно».</small>
           <label>Облако для сложных запросов в Auto Select
             <select value={v.auto_cloud ?? ""} onChange={(e) => void pickCloud(e.target.value)}>
               <option value="">Нет, только локально</option>

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { EditorView, basicSetup } from "codemirror";
 import { keymap } from "@codemirror/view";
 import { EditorState } from "@codemirror/state";
@@ -12,7 +11,7 @@ import { css } from "@codemirror/lang-css";
 import { json } from "@codemirror/lang-json";
 import { rust } from "@codemirror/lang-rust";
 import { markdown } from "@codemirror/lang-markdown";
-import type { Provider } from "./Providers";
+import { AgentPanel } from "./Agent";
 
 type Entry = { name: string; dir: boolean; size: number };
 type Change = { id: number; ts: number; path: string; author: string; created: boolean; added: number; removed: number };
@@ -160,7 +159,7 @@ export default function CodeWorkspace({ dark, onClose }: { dark: boolean; onClos
               {tab === "search" && <Search open={(p) => void openFile(p)} />}
               {tab === "git" && <Git />}
               {tab === "changes" && <Changes onRestore={refreshAfterAgent} />}
-              {tab === "agent" && <Agent onChanged={refreshAfterAgent} />}
+              {tab === "agent" && <AgentPanel onChanged={refreshAfterAgent} />}
             </div>
           </div>
         )}
@@ -243,45 +242,6 @@ function Changes({ onRestore }: { onRestore: () => void }) {
         ))}
       </div>
       {sel && <div className="out"><Diff text={sel.diff} /></div>}
-    </div>
-  );
-}
-
-function Agent({ onChanged }: { onChanged: () => void }) {
-  const [task, setTask] = useState("");
-  const [prov, setProv] = useState("");
-  const [providers, setProviders] = useState<Provider[]>([]);
-  const [log, setLog] = useState<{ kind: string; text: string }[]>([]);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    void invoke<Provider[]>("provider_list").then((l) => setProviders(l.filter((p) => p.enabled && p.cloud_consent)));
-    const un = listen<{ kind: string; text: string }>("code-agent", (e) => {
-      setLog((o) => (e.payload.kind === "status" ? o.filter((x) => x.kind !== "status") : o).concat(e.payload));
-      if (e.payload.kind === "result") onChanged();
-    });
-    return () => void un.then((f) => f());
-  }, [onChanged]);
-  const run = async () => {
-    setBusy(true);
-    setLog([]);
-    await invoke("code_agent", { task, providerId: prov ? Number(prov) : null }).catch((e) => setLog((o) => [...o, { kind: "error", text: String(e) }]));
-    setBusy(false);
-    onChanged();
-  };
-  return (
-    <div className="panel">
-      <div className="out">
-        {log.length === 0 && "Опишите задачу: агент изучит проект, предложит правки (вы увидите diff и подтвердите каждую), запустит тесты. Любое изменение можно отменить во вкладке «Изменения»."}
-        {log.map((l, i) => <div key={i} className={"alog " + l.kind}><small>{({ say: "Агент", tool: "Инструмент", result: "Результат", status: "", error: "Ошибка", done: "" } as Record<string, string>)[l.kind]}</small><pre>{l.text}</pre></div>)}
-      </div>
-      <div className="row">
-        <select value={prov} onChange={(e) => setProv(e.target.value)} aria-label="Модель агента">
-          <option value="">Локальная модель</option>
-          {providers.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.model} (облако)</option>)}
-        </select>
-        <input className="grow" value={task} disabled={busy} onChange={(e) => setTask(e.target.value)} placeholder="Например: добавь в README раздел про запуск и проверь тесты" />
-        {busy ? <button onClick={() => void invoke("code_agent_stop")}>Стоп</button> : <button className="primary" disabled={!task.trim()} onClick={() => void run()}>Запустить</button>}
-      </div>
     </div>
   );
 }

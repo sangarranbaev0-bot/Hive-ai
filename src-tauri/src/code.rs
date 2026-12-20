@@ -120,6 +120,23 @@ pub fn changes(c: &Connection, root: &Path) -> rusqlite::Result<Vec<Change>> {
     v
 }
 
+/// Newest history id of the folder (0 if none): the mark for "undo everything this agent run did".
+pub fn last_id(c: &Connection, root: &Path) -> i64 {
+    c.query_row("SELECT COALESCE(MAX(id), 0) FROM code_history WHERE root = ?1", [root.to_string_lossy()], |r| r.get(0)).unwrap_or(0)
+}
+
+/// Undoes every change made by the agent after `since`, newest first. Returns how many were undone.
+pub fn undo_agent_since(c: &Connection, root: &Path, since: i64) -> Result<usize, String> {
+    let ids: Vec<i64> = c
+        .prepare("SELECT id FROM code_history WHERE root = ?1 AND id > ?2 AND author = 'агент' ORDER BY id DESC")
+        .and_then(|mut s| s.query_map(params![root.to_string_lossy(), since], |r| r.get(0)).and_then(|r| r.collect()))
+        .map_err(|e| e.to_string())?;
+    for id in &ids {
+        restore(c, *id)?;
+    }
+    Ok(ids.len())
+}
+
 pub fn change_diff(c: &Connection, id: i64) -> rusqlite::Result<String> {
     c.query_row("SELECT old, new FROM code_history WHERE id = ?1", [id], |r| {
         Ok(diff(r.get::<_, Option<String>>(0)?.as_deref().unwrap_or(""), r.get::<_, Option<String>>(1)?.as_deref().unwrap_or("")))
@@ -321,6 +338,7 @@ mod tests {
         assert!(ch[1].created);
         let d = change_diff(&c, ch[0].id).unwrap();
         assert!(d.contains("-print(2)") && d.contains("+print(22)"), "{d}");
+        assert_eq!(undo_agent_since(&c, &root, last_id(&c, &root)).unwrap(), 0);
         restore(&c, ch[0].id).unwrap();
         assert!(read(&root, "src/a.py").unwrap().contains("print(2)\n"));
         restore(&c, ch[1].id).unwrap(); // undo of a creation removes the file
