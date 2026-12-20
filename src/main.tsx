@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import UpdateButton from "./UpdateButton";
 import "./styles.css";
+import { initI18n } from "./i18n";
 
 class Boundary extends React.Component<{ children: React.ReactNode }, { error: string | null }> {
   state = { error: null as string | null };
@@ -54,3 +55,5 @@ new MutationObserver(label).observe(document.body, { childList: true, subtree: t
 
 // The window is created hidden; show it once the first frame is drawn.
 import("@tauri-apps/api/core").then(({ invoke }) => requestAnimationFrame(() => void invoke("ui_ready").catch(() => {}))).catch(() => {});
+
+initI18n();

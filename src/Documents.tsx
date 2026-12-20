@@ -67,7 +67,7 @@ export function DocsPanel({ inline }: { inline?: boolean }) {
   return (
     <div className={inline ? "panel" : "form"} style={inline ? { height: "100%", overflow: "auto" } : undefined}>
       <small>
-        Поддерживаются PDF, DOCX, XLSX, PPTX и текстовые файлы (txt, md, json, csv, html, исходный код). Индекс хранится на этом ПК. Поиск по словам (без нейросетевых эмбеддингов): ищите словами из документа. DOC, XLS и сканы без текста не читаются.
+        Поддерживаются PDF, DOCX, XLSX, PPTX и текстовые файлы (txt, md, json, csv, html, исходный код). Индекс хранится на этом ПК. Поиск по словам: ищите словами из документа, или включите смысловой поиск. DOC, XLS и сканы без текста не читаются.
       </small>
       <div className="row">
         <input className="grow" value={path} onChange={(e) => setPath(e.target.value)} placeholder="Путь к файлу или папке, например C:\Документы\договоры" onKeyDown={(e) => e.key === "Enter" && path.trim() && void add()} />

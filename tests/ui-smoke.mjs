@@ -38,10 +38,27 @@ try {
   check(await page.locator(".settings .tabs button").count() === 4, "в настройках четыре вкладки");
   await page.click(".settings .tabs >> text=Система");
   check(await page.locator("text=Центр обновлений").count() === 1, "вкладка «Система» показывает центр обновлений");
+  // live switch from Settings, both ways
+  await page.click(".settings .tabs >> text=Общие");
+  await page.selectOption("label:has-text('Interface language') select", "en");
+  check(await page.locator(".settings .tabs button").first().innerText() === "General", "переключение языка на лету: вкладка General");
+  await page.selectOption("label:has-text('Interface language') select", "ru");
+  check(await page.locator(".settings .tabs button").first().innerText() === "Общие", "переключение обратно на лету: вкладка Общие");
   await page.click("text=Закрыть");
 
   await page.click(".sbtoggle");
   check(await page.locator("aside").isHidden(), "боковая панель сворачивается");
+  // English: switch in the page, texts change, switching back restores Russian
+  await page.evaluate(() => { localStorage.setItem("ui_lang", "en"); });
+  await page.reload();
+  await page.waitForSelector(".hello");
+  check(await page.locator(".hello").innerText() === "How can I help?", "английский интерфейс: приветствие");
+  check((await page.locator(".grp").allInnerTexts()).join("|").includes("Pinned|Today|Yesterday"), "английский интерфейс: группы чатов");
+  check((await page.getAttribute(".search", "placeholder")) === "Search chats", "английский интерфейс: подсказка поиска");
+  await page.evaluate(() => { localStorage.setItem("ui_lang", "ru"); });
+  await page.reload();
+  await page.waitForSelector(".hello");
+  check(await page.locator(".hello").innerText() === "Чем могу помочь?", "русский интерфейс возвращается");
   check(errors.length === 0, "нет ошибок страницы" + (errors.length ? ": " + errors[0] : ""));
   await browser.close();
 } catch (e) {

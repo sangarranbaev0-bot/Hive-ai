@@ -3,6 +3,7 @@ import { canSpeak, speak, voiceCfg, voices } from "./voice";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Provider } from "./Providers";
+import { getLang, setLang } from "./i18n";
 
 const DEFAULT_ALLOW = "npm test\nnpm run build\ncargo test\ncargo check\npytest\npython -m pytest\ngit status\ngit diff\ngit log";
 
@@ -190,6 +191,11 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
               <option value="system">системная</option>
               <option value="light">светлая</option>
               <option value="dark">тёмная</option>
+            </select>
+          </label>
+          <label>Язык интерфейса / Interface language
+            <select defaultValue={getLang()} onChange={(e) => setLang(e.target.value === "en" ? "en" : "ru")}>
+              <option value="ru">Русский</option><option value="en">English</option>
             </select>
           </label>
           <label>Масштаб интерфейса
