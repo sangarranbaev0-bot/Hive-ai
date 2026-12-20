@@ -15,6 +15,7 @@ mod projects;
 mod resource;
 mod stt;
 mod providers;
+mod pty;
 mod runtime;
 mod secrets;
 
@@ -892,6 +893,27 @@ async fn code_git(db: State<'_, Db>, op: String, msg: Option<String>) -> Res<Str
 #[tauri::command]
 async fn code_shell(db: State<'_, Db>, line: String) -> Res<String> {
     code::shell(&code_root(&db)?, &line).await
+}
+
+/// Interactive terminal in the project folder (see pty.rs).
+#[tauri::command]
+fn pty_open(app: AppHandle, db: State<Db>, ptys: State<pty::Ptys>, cols: u16, rows: u16) -> Res<u32> {
+    ptys.open(app, &code_root(&db)?, cols, rows)
+}
+
+#[tauri::command]
+fn pty_write(ptys: State<pty::Ptys>, id: u32, data: String) -> Res<()> {
+    ptys.write(id, &data)
+}
+
+#[tauri::command]
+fn pty_resize(ptys: State<pty::Ptys>, id: u32, cols: u16, rows: u16) -> Res<()> {
+    ptys.resize(id, cols, rows)
+}
+
+#[tauri::command]
+fn pty_close(ptys: State<pty::Ptys>, id: u32) {
+    ptys.close(id)
 }
 
 // ---- Documents (File Intelligence, RAG) and Memory ----
@@ -1850,6 +1872,7 @@ pub fn run() {
             app.manage(Db { conn: Mutex::new(connection), path: path.display().to_string() });
             app.manage(runtime::Server::default());
             app.manage(mcp::Mcp::default());
+            app.manage(pty::Ptys::default());
             // Unloads an idle model to free memory; the next message starts it again from the UI.
             let h = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -1867,7 +1890,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, doc_add, resource_state, update_check, runtime_update, stt_status, stt_install, stt_transcribe, doc_list, doc_remove, doc_refresh, doc_search, doc_text, memory_list, memory_save, memory_delete, memory_clear, memory_enable, memory_export, chats_clear_all, chats_import, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, pty_open, pty_write, pty_resize, pty_close, doc_add, resource_state, update_check, runtime_update, stt_status, stt_install, stt_transcribe, doc_list, doc_remove, doc_refresh, doc_search, doc_text, memory_list, memory_save, memory_delete, memory_clear, memory_enable, memory_export, chats_clear_all, chats_import, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())

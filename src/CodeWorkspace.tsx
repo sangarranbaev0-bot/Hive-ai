@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { Terminal as XTerm } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import "@xterm/xterm/css/xterm.css";
 import { EditorView, basicSetup } from "codemirror";
 import { keymap } from "@codemirror/view";
 import { EditorState } from "@codemirror/state";
@@ -168,22 +172,50 @@ export default function CodeWorkspace({ dark, onClose, inline }: { dark: boolean
 }
 
 export function Term() {
-  const [line, setLine] = useState("");
-  const [log, setLog] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-  const run = async () => {
-    const l = line.trim();
-    if (!l || busy) return;
-    setLine("");
-    setBusy(true);
-    const out = await invoke<string>("code_shell", { line: l }).catch((e) => String(e));
-    setLog((o) => [...o, `> ${l}`, out]);
-    setBusy(false);
-  };
+  const host = useRef<HTMLDivElement>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    const el = host.current;
+    if (!el) return;
+    const css = getComputedStyle(document.documentElement);
+    const term = new XTerm({
+      fontFamily: "ui-monospace, Consolas, 'Cascadia Mono', monospace",
+      fontSize: 13,
+      cursorBlink: true,
+      theme: { background: css.getPropertyValue("--panel").trim() || "#222", foreground: css.getPropertyValue("--fg").trim() || "#eee" },
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(el);
+    fit.fit();
+    let id: number | null = null;
+    let dead = false;
+    const unlisten: Promise<() => void>[] = [];
+    void invoke<number>("pty_open", { cols: term.cols, rows: term.rows }).then((n) => {
+      if (dead) return void invoke("pty_close", { id: n });
+      id = n;
+      unlisten.push(listen<{ id: number; data: string }>("pty-data", (e) => { if (e.payload.id === n) term.write(e.payload.data); }));
+      unlisten.push(listen<number>("pty-exit", (e) => { if (e.payload === n) term.write("\r\n[оболочка завершена, закройте и откройте вкладку заново]\r\n"); }));
+    }).catch((e) => setErr(String(e)));
+    const d = term.onData((s) => { if (id !== null) void invoke("pty_write", { id, data: s }).catch(() => {}); });
+    const ro = new ResizeObserver(() => {
+      try { fit.fit(); } catch { /* hidden */ }
+      if (id !== null) void invoke("pty_resize", { id, cols: term.cols, rows: term.rows }).catch(() => {});
+    });
+    ro.observe(el);
+    return () => {
+      dead = true;
+      ro.disconnect();
+      d.dispose();
+      unlisten.forEach((u) => void u.then((f) => f()));
+      if (id !== null) void invoke("pty_close", { id });
+      term.dispose();
+    };
+  }, []);
   return (
-    <div className="panel">
-      <pre className="out">{log.join("\n") || "Команда выполняется в папке проекта, не дольше 60 секунд. Интерактивные программы (ввод во время работы) не поддерживаются."}</pre>
-      <div className="row"><input className="grow" value={line} disabled={busy} onChange={(e) => setLine(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void run()} placeholder="Команда, например: npm test" /><button disabled={busy} onClick={() => void run()}>{busy ? "…" : "Выполнить"}</button></div>
+    <div className="panel termwrap">
+      {err && <div className="err">{err}</div>}
+      <div ref={host} className="xterm-host" />
     </div>
   );
 }

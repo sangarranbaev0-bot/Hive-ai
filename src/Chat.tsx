@@ -271,8 +271,12 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
       else if (mod && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); setActive(null); }
       else if (e.key === "Escape" && stream !== null) void invoke("chat_stop");
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // the popup menus (<details>) close on a click elsewhere or on Esc
+    const closeMenus = (e: Event) => document.querySelectorAll<HTMLDetailsElement>("details.acct[open], details.more[open], details.plus[open]").forEach((d) => { if (e.type === "keydown" || !d.contains(e.target as Node)) d.open = false; });
+    const onKeyAll = (e: KeyboardEvent) => { onKey(e); if (e.key === "Escape") closeMenus(e); };
+    window.addEventListener("keydown", onKeyAll);
+    window.addEventListener("click", closeMenus);
+    return () => { window.removeEventListener("keydown", onKeyAll); window.removeEventListener("click", closeMenus); };
   }, [stream]);
 
   const onDrop = (e: React.DragEvent) => {
