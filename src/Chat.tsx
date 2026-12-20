@@ -13,7 +13,7 @@ import Agent, { AgentPanel } from "./Agent";
 import Projects from "./Projects";
 import Documents, { DocsPanel } from "./Documents";
 import Memory from "./Memory";
-import { canSpeak, speak, stopSpeaking } from "./voice";
+import { canSpeak, speak, startRecording, stopSpeaking } from "./voice";
 import Preview from "./Preview";
 import CodeWorkspace, { Diff, Term } from "./CodeWorkspace";
 
@@ -48,6 +48,8 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const [showProj, setShowProj] = useState(false);
   const [showDocs, setShowDocs] = useState(false);
   const [showMem, setShowMem] = useState(false);
+  const [rec, setRec] = useState<Awaited<ReturnType<typeof startRecording>> | null>(null);
+  const [recMsg, setRecMsg] = useState("");
   const [speaking, setSpeaking] = useState<number | null>(null);
   const [projects, setProjects] = useState<{ id: number; name: string }[]>([]);
   const [project, setProject] = useState<number | null>(null);
@@ -212,6 +214,31 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     setInput(m.content);
     await loadMsgs(active);
   };
+  const mic = async () => {
+    setRecMsg("");
+    if (rec) {
+      setRec(null);
+      setRecMsg("Распознаю…");
+      try {
+        const wav = await rec.stop();
+        const model = localStorage.getItem("stt_model") || "base";
+        const text = await invoke<string>("stt_transcribe", { wav, model, lang: localStorage.getItem("stt_lang") || "auto" });
+        setInput((i) => (i ? i + " " : "") + text);
+        setRecMsg(text ? "" : "Речь не распознана");
+      } catch (e) {
+        setRecMsg(String(e));
+      }
+      return;
+    }
+    try {
+      const st = await invoke<{ exe: boolean; models: [string, boolean, string][] }>("stt_status");
+      if (!st.exe || !st.models.some((m) => m[1])) return setRecMsg("Распознавание речи не установлено: Настройки → Голос");
+      setRec(await startRecording());
+    } catch (e) {
+      setRecMsg("Нет доступа к микрофону: " + String(e));
+    }
+  };
+
   const regenerate = async (i: number) => {
     if (active === null || stream !== null || i < 1) return;
     await invoke("chat_truncate", { chatId: active, msgId: msgs[i - 1].id });
@@ -358,7 +385,9 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           </div>
         )}
         <div className="composer">
+          <button className="attach" title={rec ? "Остановить запись" : "Продиктовать сообщение"} onClick={() => void mic()}>{rec ? "⏹" : "🎤"}</button>
           <label className="attach" title="Вставить текстовый файл в сообщение">📎<input type="file" hidden onChange={(e) => { void attach(e.target.files?.[0]); e.target.value = ""; }} /></label>
+          {recMsg && <small className="note">{recMsg}</small>}
           <textarea
             value={input}
             placeholder="Напишите сообщение (Enter — отправить, Shift+Enter — новая строка)"

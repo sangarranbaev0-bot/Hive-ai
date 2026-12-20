@@ -1,9 +1,49 @@
+import { listen } from "@tauri-apps/api/event";
 import { canSpeak, speak, voiceCfg, voices } from "./voice";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Provider } from "./Providers";
 
 const DEFAULT_ALLOW = "npm test\nnpm run build\ncargo test\ncargo check\npytest\npython -m pytest\ngit status\ngit diff\ngit log";
+
+function Stt() {
+  const [st, setSt] = useState<{ exe: boolean; models: [string, boolean, string][] } | null>(null);
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [pct, setPct] = useState(0);
+  const load = () => void invoke<{ exe: boolean; models: [string, boolean, string][] }>("stt_status").then(setSt);
+  useEffect(() => {
+    load();
+    const un = listen<{ done: number; total: number }>("progress", (e) => setPct(e.payload.total ? Math.round((e.payload.done / e.payload.total) * 100) : 0));
+    return () => { void un.then((f) => f()); };
+  }, []);
+  const install = async (id: string, info: string) => {
+    if (!window.confirm(`Скачать whisper.cpp с GitHub и модель Whisper с Hugging Face (${info})? Распознавание потом работает на этом ПК, звук никуда не отправляется.`)) return;
+    setBusy(true); setMsg("");
+    try { await invoke("stt_install", { model: id }); localStorage.setItem("stt_model", id); } catch (e) { setMsg(String(e)); }
+    setBusy(false); load();
+  };
+  const cur = localStorage.getItem("stt_model") || "base";
+  return (
+    <>
+      <b>Распознавание речи (Whisper)</b>
+      {st?.models.map(([id, ok, info]) => (
+        <div key={id} className="row">
+          <span className="grow">{id}: {info} {ok && st.exe ? "· установлена" : ""}</span>
+          {ok && st.exe ? <button disabled={cur === id} onClick={() => { localStorage.setItem("stt_model", id); load(); }}>{cur === id ? "Используется" : "Использовать"}</button>
+            : <button disabled={busy} onClick={() => void install(id, info)}>{busy ? `${pct}%` : "Скачать"}</button>}
+        </div>
+      ))}
+      <label>Язык речи
+        <select defaultValue={localStorage.getItem("stt_lang") || "auto"} onChange={(e) => localStorage.setItem("stt_lang", e.target.value)}>
+          <option value="auto">Определять автоматически</option><option value="ru">Русский</option><option value="en">English</option><option value="kk">Қазақша</option>
+        </select>
+      </label>
+      {msg && <div className="err">{msg}</div>}
+      <small>Кнопка 🎤 в чате записывает голос и вставляет текст в поле ввода. Запись обрабатывается локально.</small>
+    </>
+  );
+}
 
 export default function Settings({ theme, setTheme, onClose }: { theme: string; setTheme: (t: string) => void; onClose: () => void }) {
   const [v, setV] = useState<Record<string, string>>({});
@@ -92,6 +132,7 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
               <small>Используются голоса Windows на этом ПК, звук никуда не отправляется. Других голосов можно добавить в настройках Windows. Распознавание речи (микрофон) пока не реализовано.</small>
             </>
           )}
+          <Stt />
           <label>Команды, которые автономный агент выполняет сам
             <textarea rows={4} value={v.agent_allow || DEFAULT_ALLOW} onChange={(e) => setV({ ...v, agent_allow: e.target.value })} onBlur={(e) => void put("agent_allow", e.target.value)} />
           </label>

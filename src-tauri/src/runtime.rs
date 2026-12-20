@@ -22,7 +22,7 @@ struct Progress<'a> {
 }
 
 /// Error text with the whole cause chain (reqwest alone says just "error decoding response body").
-fn err<E: std::error::Error>(e: E) -> String {
+pub fn err<E: std::error::Error>(e: E) -> String {
     let mut s = e.to_string();
     let mut cause = e.source();
     while let Some(c) = cause {
@@ -33,7 +33,7 @@ fn err<E: std::error::Error>(e: E) -> String {
 }
 
 /// GET with up to 3 attempts; returns the body text.
-async fn get_text(url: &str) -> Result<String, String> {
+pub async fn get_text(url: &str) -> Result<String, String> {
     let mut last = String::new();
     for i in 0..3 {
         if i > 0 {

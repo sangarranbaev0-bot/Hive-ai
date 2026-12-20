@@ -28,3 +28,42 @@ export function speak(text: string, onEnd?: () => void) {
   speechSynthesis.speak(u);
   return true;
 }
+
+// Запись с микрофона -> WAV 16 кГц моно 16 бит (формат whisper.cpp). Данные остаются на ПК.
+export async function startRecording() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const rec = new MediaRecorder(stream);
+  const parts: Blob[] = [];
+  rec.ondataavailable = (e) => parts.push(e.data);
+  rec.start();
+  return {
+    stop: () =>
+      new Promise<number[]>((resolve, reject) => {
+        rec.onstop = async () => {
+          stream.getTracks().forEach((t) => t.stop());
+          try {
+            const buf = await new Blob(parts).arrayBuffer();
+            const ctx = new OfflineAudioContext(1, 1, 16000);
+            const audio = await ctx.decodeAudioData(buf);
+            const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(audio.duration * 16000)), 16000);
+            const src = off.createBufferSource();
+            src.buffer = audio;
+            src.connect(off.destination);
+            src.start();
+            const pcm = (await off.startRendering()).getChannelData(0);
+            const out = new DataView(new ArrayBuffer(44 + pcm.length * 2));
+            const w = (o: number, s: string) => [...s].forEach((c, i) => out.setUint8(o + i, c.charCodeAt(0)));
+            w(0, "RIFF"); out.setUint32(4, 36 + pcm.length * 2, true); w(8, "WAVEfmt ");
+            out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
+            out.setUint32(24, 16000, true); out.setUint32(28, 32000, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true);
+            w(36, "data"); out.setUint32(40, pcm.length * 2, true);
+            pcm.forEach((v, i) => out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 32767, true));
+            resolve(Array.from(new Uint8Array(out.buffer)));
+          } catch (e) {
+            reject(e);
+          }
+        };
+        rec.stop();
+      }),
+  };
+}

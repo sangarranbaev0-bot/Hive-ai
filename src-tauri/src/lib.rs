@@ -12,6 +12,7 @@ mod memory;
 mod models;
 mod plugins;
 mod projects;
+mod stt;
 mod providers;
 mod runtime;
 mod secrets;
@@ -226,6 +227,48 @@ async fn install_model(app: AppHandle, db: State<'_, Db>, id: String) -> Res<()>
         db::set(&c, "active_model", &id).map_err(err)?;
     }
     Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct SttState { exe: bool, models: Vec<(String, bool, String)> }
+
+#[tauri::command]
+fn stt_status(app: AppHandle) -> Res<SttState> {
+    let d = data_dir(&app)?.join("whisper");
+    Ok(SttState {
+        exe: stt::exe(&d).is_some(),
+        models: stt::MODELS.iter().map(|m| (m.0.to_string(), d.join(m.1).exists(), m.2.to_string())).collect(),
+    })
+}
+
+/// Called only after the user pressed "install" (consent to download).
+#[tauri::command]
+async fn stt_install(app: AppHandle, model: String) -> Res<()> {
+    let d = data_dir(&app)?.join("whisper");
+    let path = stt::model_path(&d, &model).ok_or("Неизвестная модель")?;
+    tokio::fs::create_dir_all(&d).await.map_err(err)?;
+    stt::ensure_exe(&app, &d).await?;
+    if !path.exists() {
+        let url = format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{}", path.file_name().unwrap().to_string_lossy());
+        let sha = runtime::remote_sha256(&url).await;
+        runtime::download(&app, &url, &path, "Whisper", sha.as_deref()).await?;
+    }
+    Ok(())
+}
+
+/// `wav`: 16 kHz mono 16-bit WAV from the microphone; the audio stays on this PC.
+#[tauri::command]
+async fn stt_transcribe(app: AppHandle, wav: Vec<u8>, model: String, lang: String) -> Res<String> {
+    if wav.len() < 1000 || wav.len() > 60_000_000 {
+        return Err("Запись пустая или слишком длинная".into());
+    }
+    let d = data_dir(&app)?.join("whisper");
+    let path = stt::model_path(&d, &model).filter(|p| p.exists()).ok_or("Модель распознавания не установлена")?;
+    let tmp = d.join("input.wav");
+    tokio::fs::write(&tmp, &wav).await.map_err(err)?;
+    let r = tokio::task::spawn_blocking({ let (d, tmp) = (d.clone(), tmp.clone()); move || stt::transcribe(&d, &path, &tmp, &lang) }).await.map_err(err)?;
+    let _ = tokio::fs::remove_file(tmp).await;
+    r
 }
 
 #[tauri::command]
@@ -1706,7 +1749,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, doc_add, doc_list, doc_remove, doc_refresh, doc_search, doc_text, memory_list, memory_save, memory_delete, memory_clear, memory_enable, memory_export, chats_clear_all, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, doc_add, stt_status, stt_install, stt_transcribe, doc_list, doc_remove, doc_refresh, doc_search, doc_text, memory_list, memory_save, memory_delete, memory_clear, memory_enable, memory_export, chats_clear_all, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())
