@@ -239,8 +239,20 @@ impl Server {
             && self.child.lock().unwrap().as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
     }
 
+    /// Kills llama-server processes of THIS app left over from an earlier run (they keep gigabytes of memory and make the next start fail).
+    fn kill_orphans(exe: &Path) {
+        let mut sys = sysinfo::System::new();
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        for p in sys.processes().values() {
+            if p.exe().is_some_and(|e| e == exe) && p.pid().as_u32() != std::process::id() {
+                p.kill();
+            }
+        }
+    }
+
     pub async fn start(&self, exe: &Path, model: &Path, ngl: u32, ctx: u32, threads: u32) -> Result<u16, String> {
         self.stop();
+        Self::kill_orphans(exe);
         let port = std::net::TcpListener::bind("127.0.0.1:0").map_err(err)?.local_addr().map_err(err)?.port();
         let mut args: Vec<String> = vec![
             "-m".into(), model.to_string_lossy().into_owned(),

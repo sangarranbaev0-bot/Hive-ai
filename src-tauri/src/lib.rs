@@ -134,8 +134,9 @@ async fn launch(app: &AppHandle, db: &Db, srv: &runtime::Server, id: &str) -> Re
     };
     let exe = runtime::exe(&dir.join("runtime"));
     if ngl > 0 && srv.start(&exe, &path, ngl, ctx, threads).await.is_ok() {
-    } else {
-        srv.start(&exe, &path, 0, ctx, threads).await?;
+    } else if srv.start(&exe, &path, 0, ctx, threads).await.is_err() {
+        // out of memory while creating the context: once more with a smaller context
+        srv.start(&exe, &path, 0, (ctx / 2).max(2048), threads).await?;
     }
     *srv.model.lock().map_err(err)? = m.name.to_string();
     *srv.model_id.lock().map_err(err)? = id.to_string();
