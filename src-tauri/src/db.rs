@@ -51,6 +51,27 @@ const MIGRATIONS: &[&str] = &[
         tout INTEGER NOT NULL,
         cost REAL NOT NULL
      );",
+    "CREATE TABLE mcp_servers (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        transport TEXT NOT NULL,
+        command TEXT NOT NULL DEFAULT '',
+        args TEXT NOT NULL DEFAULT '[]',
+        env TEXT NOT NULL DEFAULT '{}',
+        url TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        approve TEXT NOT NULL DEFAULT 'ask'
+     );
+     CREATE TABLE mcp_log (
+        id INTEGER PRIMARY KEY,
+        ts INTEGER NOT NULL DEFAULT (unixepoch()),
+        server TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        args TEXT NOT NULL,
+        approved INTEGER NOT NULL,
+        ok INTEGER NOT NULL,
+        result TEXT NOT NULL
+     );",
 ];
 
 #[derive(Serialize)]

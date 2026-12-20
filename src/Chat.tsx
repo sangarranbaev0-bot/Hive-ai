@@ -6,6 +6,7 @@ import Providers, { Provider } from "./Providers";
 import Models from "./Models";
 import Markdown from "./Markdown";
 import Settings from "./Settings";
+import Mcp from "./Mcp";
 
 type ChatItem = { id: number; title: string; provider_id: number | null; effort: number; length: string; auto_model: boolean };
 const EFFORT = ["1 · Быстро", "2 · Лёгкий", "3 · Обычный", "4 · С планом", "5 · Глубокий (план + проверка)"];
@@ -30,6 +31,8 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const [info, setInfo] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<number | null>(null);
   const [showSet, setShowSet] = useState(false);
+  const [showMcp, setShowMcp] = useState(false);
+  const [ask, setAsk] = useState<{ id: number; server: string; tool: string; args: unknown } | null>(null);
   const activeRef = useRef<number | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
   activeRef.current = active;
@@ -59,9 +62,11 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     const st = listen<{ chat_id: number; text: string }>("chat-status", (e) => {
       if (e.payload.chat_id === activeRef.current) setNote(e.payload.text);
     });
+    const ap = listen<{ id: number; server: string; tool: string; args: unknown }>("mcp-approve", (e) => setAsk(e.payload));
     return () => {
       void un.then((f) => f());
       void st.then((f) => f());
+      void ap.then((f) => f());
     };
   }, [loadChats, loadProviders, loadDefaults]);
 
@@ -182,6 +187,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         </div>
         <button onClick={() => setShowSet(true)}>Настройки</button>
         <button onClick={() => setShowModels(true)}>Модели</button>
+        <button onClick={() => setShowMcp(true)}>Инструменты MCP</button>
         <button onClick={() => setShowProv(true)}>Провайдеры API</button>
         <UpdateButton />
       </aside>
@@ -240,6 +246,21 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         </div>
       </section>
       {showSet && <Settings theme={theme} setTheme={setTheme} onClose={() => { setShowSet(false); void loadDefaults(); }} />}
+      {showMcp && <Mcp onClose={() => setShowMcp(false)} />}
+      {ask && (
+        <div className="modal">
+          <div className="dialog">
+            <b>Разрешить вызов инструмента?</b>
+            <div>Сервер: {ask.server}</div>
+            <div>Инструмент: {ask.tool}</div>
+            <pre className="args">{JSON.stringify(ask.args, null, 2)}</pre>
+            <div className="row">
+              <button className="primary" onClick={() => { void invoke("mcp_answer", { id: ask.id, allow: true }); setAsk(null); }}>Разрешить</button>
+              <button onClick={() => { void invoke("mcp_answer", { id: ask.id, allow: false }); setAsk(null); }}>Отклонить</button>
+            </div>
+          </div>
+        </div>
+      )}
       {showModels && <Models onClose={() => setShowModels(false)} />}
       {showProv && <Providers onClose={() => { setShowProv(false); void loadProviders(); }} />}
     </div>

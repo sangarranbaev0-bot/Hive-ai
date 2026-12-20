@@ -2,6 +2,7 @@ mod chat;
 mod cloud;
 mod db;
 mod hw;
+mod mcp;
 mod models;
 mod providers;
 mod runtime;
@@ -168,7 +169,7 @@ fn hw_notice_take(db: State<Db>) -> Res<Option<String>> {
     Ok(n)
 }
 
-const SETTING_KEYS: &[&str] = &["default_effort", "default_length", "gpu_mode", "auto_cloud"];
+const SETTING_KEYS: &[&str] = &["default_effort", "default_length", "gpu_mode", "auto_cloud", "mcp_in_chat"];
 
 #[tauri::command]
 fn setting_get(db: State<Db>, key: String) -> Res<String> {
@@ -185,6 +186,7 @@ fn setting_set(db: State<Db>, key: String, value: String) -> Res<()> {
         "default_length" => ["short", "standard", "detailed", "max"].contains(&value.as_str()),
         "gpu_mode" => ["auto", "cpu"].contains(&value.as_str()),
         "auto_cloud" => value.is_empty() || value.parse::<i64>().is_ok(),
+        "mcp_in_chat" => ["0", "1"].contains(&value.as_str()),
         _ => false,
     };
     if !ok {
@@ -442,6 +444,74 @@ async fn orchestrate(
     b.stream(history, &Opts { system: sys(guide), max_tokens, temperature: temp }, stop, token).await
 }
 
+#[tauri::command]
+fn mcp_list(db: State<Db>) -> Res<Vec<mcp::Server>> {
+    mcp::list(&*conn(&db)?).map_err(err)
+}
+
+#[tauri::command]
+fn mcp_save(db: State<Db>, mcp: State<mcp::Mcp>, server: mcp::Server) -> Res<i64> {
+    let id = mcp::save(&*conn(&db)?, &server)?;
+    mcp.drop_client(id); // settings may have changed: reconnect on next use
+    Ok(id)
+}
+
+#[tauri::command]
+fn mcp_delete(db: State<Db>, mcp: State<mcp::Mcp>, id: i64) -> Res<()> {
+    mcp.drop_client(id);
+    mcp::delete(&*conn(&db)?, id).map_err(err)
+}
+
+/// Connects (starting the server process if needed) and returns its tools.
+#[tauri::command]
+async fn mcp_tools(db: State<'_, Db>, mcp: State<'_, mcp::Mcp>, id: i64) -> Res<Vec<Value>> {
+    let s = mcp::get(&*conn(&db)?, id).map_err(err)?;
+    match mcp.client(&s).await {
+        Ok(c) => Ok(c.tools.clone()),
+        Err(e) => {
+            mcp.drop_client(id);
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+fn mcp_answer(mcp: State<mcp::Mcp>, id: u64, allow: bool) {
+    mcp.answer(id, allow);
+}
+
+#[tauri::command]
+fn mcp_log(db: State<Db>) -> Res<Vec<mcp::LogRow>> {
+    mcp::log_list(&*conn(&db)?).map_err(err)
+}
+
+/// One tool call: permission (asked in the UI unless the server is set to auto), the call itself, a log entry.
+async fn run_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, s: &mcp::Server, tool: &str, args: Value) -> Res<String> {
+    let allowed = s.approve == "auto" || mcp.ask(app, &s.name, tool, &args).await;
+    let r = if !allowed {
+        Err("Вызов отклонён пользователем".to_string())
+    } else {
+        match mcp.client(s).await {
+            Ok(c) => c.call(tool, args.clone()).await,
+            Err(e) => Err(e),
+        }
+    };
+    if let Err(e) = &r {
+        if allowed && e.contains("закрыл соединение") {
+            mcp.drop_client(s.id);
+        }
+    }
+    let text = r.as_ref().map_or_else(Clone::clone, Clone::clone);
+    mcp::log_add(&*conn(db)?, &s.name, tool, &args, allowed, r.is_ok(), &text);
+    r
+}
+
+#[tauri::command]
+async fn mcp_call(app: AppHandle, db: State<'_, Db>, mcp: State<'_, mcp::Mcp>, id: i64, tool: String, args: Value) -> Res<String> {
+    let s = mcp::get(&*conn(&db)?, id).map_err(err)?;
+    run_tool(&app, &db, &mcp, &s, &tool, args).await
+}
+
 /// May this provider be used right now: external APIs on, enabled, consent given, monthly budget not spent.
 fn usable(c: &rusqlite::Connection, p: &providers::Provider) -> Res<()> {
     if external_off(c) {
@@ -461,7 +531,7 @@ fn usable(c: &rusqlite::Connection, p: &providers::Provider) -> Res<()> {
 }
 
 #[tauri::command]
-async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>, chat_id: i64, text: String) -> Res<()> {
+async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>, mcp: State<'_, mcp::Mcp>, chat_id: i64, text: String) -> Res<()> {
     let status = |s: &str| {
         let _ = app.emit("chat-status", json!({ "chat_id": chat_id, "text": s }));
     };
@@ -529,43 +599,91 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
         _ => (None, None),
     };
     srv.stop_flag.store(false, SeqCst);
-    // (token count, first token time, last token time)
-    let timing = Mutex::new((0u32, None::<std::time::Instant>, None::<std::time::Instant>));
-    let (out, failure) = orchestrate(&backend, &history, opts.effort, len_sys, max_tokens, &srv.stop_flag, status, |t| {
-        if let Ok(mut g) = timing.lock() {
-            let now = std::time::Instant::now();
-            g.0 += 1;
-            g.1.get_or_insert(now);
-            g.2 = Some(now);
-        }
-        let _ = app.emit("chat-token", json!({ "chat_id": chat_id, "token": t }));
-    })
-    .await;
-    {
+
+    // Tools of enabled MCP servers are offered to any model as a text protocol (a ```tool block); the user approves each call.
+    let mut tools: Vec<(mcp::Server, Value)> = vec![];
+    let servers: Vec<mcp::Server> = {
         let c = conn(&db)?;
-        if !out.is_empty() {
-            chat::add(&c, chat_id, "assistant", &out, Some(&label)).map_err(err)?;
+        if db::get(&c, "mcp_in_chat").as_deref() == Some("0") {
+            vec![]
+        } else {
+            mcp::list(&c).map_err(err)?.into_iter().filter(|s| s.enabled).collect()
         }
-        match &cloud_p {
-            Some(p) => {
-                let tin: i64 = history.iter().map(|m| providers::est_tokens(m["content"].as_str().unwrap_or(""))).sum();
-                let _ = providers::add_usage(&c, p, tin, providers::est_tokens(&out));
+    };
+    for s in servers {
+        match mcp.client(&s).await {
+            Ok(c) => tools.extend(c.tools.iter().map(|t| (s.clone(), t.clone()))),
+            Err(e) => {
+                mcp.drop_client(s.id);
+                status(&format!("Сервер MCP «{}» недоступен: {e}", s.name));
             }
-            // Measured speed feeds Auto Select and the Models window. Streams of a few tokens are too noisy.
-            None => {
-                let (n, first, last) = timing.lock().map(|g| *g).unwrap_or_default();
-                if let (Some(a), Some(b), 8..) = (first, last, n) {
-                    let dt = b.duration_since(a).as_secs_f64();
-                    let id = srv.model_id.lock().map(|g| g.clone()).unwrap_or_default();
-                    if dt > 0.3 && !id.is_empty() {
-                        let tps = (n - 1) as f64 / dt;
-                        let key = format!("speed_{id}");
-                        let avg = db::get(&c, &key).and_then(|v| v.parse::<f64>().ok()).map_or(tps, |o| (o + tps) / 2.0);
-                        let _ = db::set(&c, &key, &format!("{avg:.1}"));
+        }
+    }
+    let sys_text: Option<String> = match (len_sys, tools.is_empty()) {
+        (l, true) => l.map(str::to_string),
+        (l, false) => {
+            let list: Vec<(String, Value)> = tools.iter().map(|(s, t)| (s.name.clone(), t.clone())).collect();
+            Some(l.map_or_else(String::new, |l| format!("{l}\n\n")) + &mcp::tool_prompt(&list))
+        }
+    };
+
+    let mut history = history;
+    let mut failure = None;
+    for round in 0..4 {
+        // (token count, first token time, last token time)
+        let timing = Mutex::new((0u32, None::<std::time::Instant>, None::<std::time::Instant>));
+        let (out, fail) = orchestrate(&backend, &history, opts.effort, sys_text.as_deref(), max_tokens, &srv.stop_flag, &status, |t| {
+            if let Ok(mut g) = timing.lock() {
+                let now = std::time::Instant::now();
+                g.0 += 1;
+                g.1.get_or_insert(now);
+                g.2 = Some(now);
+            }
+            let _ = app.emit("chat-token", json!({ "chat_id": chat_id, "token": t }));
+        })
+        .await;
+        {
+            let c = conn(&db)?;
+            if !out.is_empty() {
+                chat::add(&c, chat_id, "assistant", &out, Some(&label)).map_err(err)?;
+            }
+            match &cloud_p {
+                Some(p) => {
+                    let tin: i64 = history.iter().map(|m| providers::est_tokens(m["content"].as_str().unwrap_or(""))).sum();
+                    let _ = providers::add_usage(&c, p, tin, providers::est_tokens(&out));
+                }
+                // Measured speed feeds Auto Select and the Models window. Streams of a few tokens are too noisy.
+                None => {
+                    let (n, first, last) = timing.lock().map(|g| *g).unwrap_or_default();
+                    if let (Some(a), Some(b), 8..) = (first, last, n) {
+                        let dt = b.duration_since(a).as_secs_f64();
+                        let id = srv.model_id.lock().map(|g| g.clone()).unwrap_or_default();
+                        if dt > 0.3 && !id.is_empty() {
+                            let tps = (n - 1) as f64 / dt;
+                            let key = format!("speed_{id}");
+                            let avg = db::get(&c, &key).and_then(|v| v.parse::<f64>().ok()).map_or(tps, |o| (o + tps) / 2.0);
+                            let _ = db::set(&c, &key, &format!("{avg:.1}"));
+                        }
                     }
                 }
             }
         }
+        failure = fail;
+        let call = if failure.is_none() && round < 3 && !srv.stop_flag.load(SeqCst) { mcp::parse_tool_call(&out) } else { None };
+        let Some((sname, tname, args)) = call else { break };
+        let result = match tools.iter().find(|(s, t)| s.name == sname && t["name"] == tname) {
+            Some((s, _)) => {
+                status(&format!("Инструмент {sname}/{tname}…"));
+                run_tool(&app, &db, &mcp, s, &tname, args).await
+            }
+            None => Err("Такого инструмента нет".to_string()),
+        };
+        let body: String = result.unwrap_or_else(|e| format!("Ошибка: {e}")).chars().take(4000).collect();
+        let msg = format!("[Результат инструмента {sname}/{tname}]\n{body}");
+        chat::add(&*conn(&db)?, chat_id, "user", &msg, None).map_err(err)?;
+        history.push(json!({ "role": "assistant", "content": out }));
+        history.push(json!({ "role": "user", "content": msg }));
+        let _ = app.emit("chat-token", json!({ "chat_id": chat_id, "token": "\n\n" }));
     }
     let _ = app.emit("chat-done", json!({ "chat_id": chat_id }));
     failure.map_or(Ok(()), Err)
@@ -581,11 +699,12 @@ pub fn run() {
             let conn = db::open(&path)?;
             app.manage(Db { conn: Mutex::new(conn), path: path.display().to_string() });
             app.manage(runtime::Server::default());
+            app.manage(mcp::Mcp::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_export, provider_probe, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())

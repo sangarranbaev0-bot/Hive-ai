@@ -67,3 +67,4 @@ header{flex-wrap:wrap;gap:8px}
 .tok-c{color:#6a9955}.tok-s{color:#b5651d}.tok-n{color:#2a7fbf}.tok-k{color:#9b3fb5;font-weight:600}
 [data-theme=dark] .tok-s{color:#e0a060}[data-theme=dark] .tok-n{color:#7cc4f5}[data-theme=dark] .tok-k{color:#d29ae6}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]) .tok-s{color:#e0a060}:root:not([data-theme=light]) .tok-n{color:#7cc4f5}:root:not([data-theme=light]) .tok-k{color:#d29ae6}}
+.args{max-height:200px;overflow:auto;background:rgba(127,127,127,.15);padding:8px;border-radius:8px;white-space:pre-wrap;word-break:break-word}
