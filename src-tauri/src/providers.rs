@@ -145,7 +145,9 @@ const P_MISTRAL: Preset = Preset { name: "Mistral", kind: "openai", url: "https:
 const P_TOGETHER: Preset = Preset { name: "Together AI", kind: "openai", url: "https://api.together.xyz/v1", prefer: &["meta-llama/Llama-3.3-70B-Instruct-Turbo", "Qwen/Qwen2.5-72B-Instruct-Turbo"] };
 const P_FIREWORKS: Preset = Preset { name: "Fireworks", kind: "openai", url: "https://api.fireworks.ai/inference/v1", prefer: &[] };
 const P_NVIDIA: Preset = Preset { name: "NVIDIA", kind: "openai", url: "https://integrate.api.nvidia.com/v1", prefer: &["meta/llama-3.3-70b-instruct"] };
-const ALL: [&Preset; 12] = [&P_ANTHROPIC, &P_OPENROUTER, &P_OPENAI, &P_DEEPSEEK, &P_GEMINI, &P_GROQ, &P_XAI, &P_CEREBRAS, &P_MISTRAL, &P_TOGETHER, &P_FIREWORKS, &P_NVIDIA];
+/// A FreeLLMAPI router running on this PC (its unified key starts with "freellmapi-"; the router does its own failover).
+const P_FREELLM: Preset = Preset { name: "FreeLLMAPI (на этом ПК)", kind: "openai", url: "http://localhost:3001/v1", prefer: &["auto"] };
+const ALL: [&Preset; 13] = [&P_FREELLM, &P_ANTHROPIC, &P_OPENROUTER, &P_OPENAI, &P_DEEPSEEK, &P_GEMINI, &P_GROQ, &P_XAI, &P_CEREBRAS, &P_MISTRAL, &P_TOGETHER, &P_FIREWORKS, &P_NVIDIA];
 
 /// Which APIs a key may belong to: the ones its prefix points to first, then every other known API
 /// (a key without a recognisable prefix is simply tried on each; a wrong one answers 401).
@@ -153,6 +155,7 @@ pub fn detect(key: &str) -> Vec<&'static Preset> {
     let k = key.trim();
     let first: Vec<&Preset> = match k {
         _ if k.is_empty() || k.contains(char::is_whitespace) => return vec![],
+        _ if k.starts_with("freellmapi-") => vec![&P_FREELLM],
         _ if k.starts_with("sk-ant-") => vec![&P_ANTHROPIC],
         _ if k.starts_with("sk-or-") => vec![&P_OPENROUTER],
         _ if k.starts_with("sk-") => vec![&P_OPENAI, &P_DEEPSEEK],
@@ -293,9 +296,9 @@ mod tests {
         assert_eq!(n("sk-proj-abc")[..2], ["OpenAI", "DeepSeek"]);
         assert_eq!(n("AIzaSyX")[0], "Google Gemini");
         assert_eq!(n("gsk_abc")[0], "Groq");
-        assert_eq!(n("abcdefghijklmnopqrstuvwxyz123456")[0], "Anthropic");
-        assert_eq!(n("abcdefghijklmnopqrstuvwxyz123456").len(), 12);
-        assert_eq!(n("sk-proj-abc").len(), 12);
+        assert_eq!(n("freellmapi-0123abcd")[0], "FreeLLMAPI (на этом ПК)");
+        assert_eq!(n("abcdefghijklmnopqrstuvwxyz123456").len(), 13);
+        assert_eq!(n("sk-proj-abc").len(), 13);
         assert!(n("hello world").is_empty() && n("").is_empty());
         let ids: Vec<String> = ["text-embedding-3-small", "whisper-1", "gpt-4o", "gpt-4.1-mini", "gpt-3.5-turbo", "gpt-4o-mini", "o1"].map(String::from).to_vec();
         assert_eq!(pick(&ids, &P_OPENAI), ["gpt-4.1-mini", "gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"]);
