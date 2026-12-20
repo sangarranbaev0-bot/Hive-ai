@@ -1,6 +1,7 @@
 import { ReactNode, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 
-// shortcut: one keyword list for all languages and no tables or links (links would need a safe-URL policy).
+// shortcut: one keyword list for all languages. Links open only through the backend, which allows http(s) only.
 const KW = "def|class|return|if|else|elif|for|while|in|import|from|as|fn|let|mut|const|var|function|async|await|pub|use|struct|impl|enum|match|new|try|catch|except|throw|true|false|null|None|True|False|self|this|int|str|bool|void|SELECT|FROM|WHERE|INSERT|UPDATE|DELETE|CREATE|TABLE";
 const TOKEN = new RegExp(
   String.raw`(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(\b\d+(?:\.\d+)?\b)|(\b(?:${KW})\b)`,
@@ -44,7 +45,9 @@ function Code({ lang, text }: { lang: string; text: string }) {
 }
 
 function inline(t: string): ReactNode[] {
-  return t.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g).map((p, i) => {
+  return t.split(/(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g).map((p, i) => {
+    const a = /^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(p);
+    if (a) return <a key={i} href={a[2]} title={a[2]} onClick={(e) => { e.preventDefault(); void invoke("open_link", { url: a[2] }); }}>{a[1]}</a>;
     if (p.startsWith("`") && p.length > 2) return <code key={i}>{p.slice(1, -1)}</code>;
     if (p.startsWith("**") && p.length > 4) return <b key={i}>{p.slice(2, -2)}</b>;
     if (p.startsWith("*") && p.length > 2) return <i key={i}>{p.slice(1, -1)}</i>;
@@ -65,7 +68,25 @@ function prose(text: string, key: string): ReactNode[] {
       list = null;
     }
   };
-  for (const line of text.split("\n")) {
+  const lines = text.split("\n");
+  const cells = (l: string) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  for (let n = 0; n < lines.length; n++) {
+    const line = lines[n];
+    // table: a header row, a |---|---| row, then rows while they start with |
+    if (line.trim().startsWith("|") && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(lines[n + 1] ?? "")) {
+      flush();
+      const head = cells(line);
+      const rows: string[][] = [];
+      for (n += 2; n < lines.length && lines[n].trim().startsWith("|"); n++) rows.push(cells(lines[n]));
+      n--;
+      out.push(
+        <div key={`${key}t${out.length}`} className="tbl"><table>
+          <thead><tr>{head.map((c, i) => <th key={i}>{inline(c)}</th>)}</tr></thead>
+          <tbody>{rows.map((r, i) => <tr key={i}>{head.map((_, j) => <td key={j}>{inline(r[j] ?? "")}</td>)}</tr>)}</tbody>
+        </table></div>,
+      );
+      continue;
+    }
     const h = /^(#{1,3})\s+(.*)/.exec(line);
     const li = /^\s*([-*]|\d+\.)\s+(.*)/.exec(line);
     if (!line.trim()) flush();

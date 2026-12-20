@@ -27,6 +27,11 @@ try {
   await page.keyboard.press("Control+k");
   check(await page.evaluate(() => document.activeElement?.className === "search"), "Ctrl+K открывает поиск");
 
+  await page.locator(".item").first().click();
+  await page.waitForSelector(".msg.assistant");
+  check(await page.locator(".msg.assistant table td").count() === 2 && await page.locator(".msg.assistant td b").count() === 1, "Markdown: таблица с выделением в ячейке");
+  check(await page.locator('.msg.assistant a[href="https://example.com"]').count() === 1 && await page.locator('.msg.assistant a[href^="javascript"]').count() === 0, "Markdown: ссылка http есть, javascript: нет");
+  await page.click(".toprow .primary");
   await page.fill(".composer textarea", "черновик");
   await page.reload();
   await page.waitForSelector(".composer textarea");

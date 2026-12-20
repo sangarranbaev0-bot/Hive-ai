@@ -308,3 +308,9 @@ header .sbtoggle { margin-right: 4px; }
 .dialog input[type="range"], .dialog input[type="checkbox"] { padding: 0; accent-color: var(--accent, #2f6fed); }
 .hint { color: var(--muted); font-size: 12.5px; margin: 4px 0 0; }
 .msg-actions button.rated { background: var(--line); border-color: var(--accent); }
+
+.md .tbl { overflow-x: auto; margin: 8px 0; }
+.md table { border-collapse: collapse; font-size: 14px; }
+.md th, .md td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+.md th { background: var(--panel); }
+.md a { color: var(--link); text-decoration: underline; }
