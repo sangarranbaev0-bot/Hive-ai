@@ -11,6 +11,17 @@ const LEVELS: [string, string][] = [
   ["supervised", "Под контролем: безопасное само, важное с подтверждением"],
   ["autonomous", "Автономно: файлы проекта и разрешённые команды сами"],
 ];
+/** A task handed over from the chat: AgentPanel picks it up when it opens (or at once if it is already open). */
+export const handoff: { v: { task: string; game: boolean } | null } = { v: null };
+/** Does the chat message ask to build something? Imperative "create/make ..." only, so questions stay in the chat. */
+export function intentOf(text: string): "game" | "task" | null {
+  const t = text.trim();
+  if (t.length < 12 || t.endsWith("?") || t.startsWith("/")) return null;
+  const make = "(?:создай|сделай|напиши|разработай|сгенерируй|построй|собери|смоделируй|нарисуй)";
+  if (new RegExp(`${make}[^.!?\\n]{0,40}(?:игр|game)`, "i").test(t)) return "game";
+  if (new RegExp(`${make}[^.!?\\n]{0,30}(?:3d|3д|модел|сайт|приложени|программ|скрипт|лендинг|бот|страниц|персонаж|анимаци)`, "i").test(t)) return "task";
+  return null;
+}
 const LABEL: Record<string, string> = { say: "Агент", tool: "Инструмент", result: "Результат", error: "Ошибка", note: "Вы", start: "", status: "", done: "", plan: "" };
 
 export function AgentPanel({ onChanged }: { onChanged?: () => void }) {
@@ -30,27 +41,51 @@ export function AgentPanel({ onChanged }: { onChanged?: () => void }) {
   const [pcLog, setPcLog] = useState<[number, string, string, boolean, boolean, string][]>([]);
   const cb = useRef(onChanged);
   cb.current = onChanged;
+  const first = useRef("");
+  const takeHandoff = () => {
+    const h = handoff.v;
+    if (!h || busyRef.current) return;
+    handoff.v = null;
+    setTask(h.task);
+    void runRef.current(h.game, h.task, first.current || undefined);
+  };
+  const take = useRef(takeHandoff);
+  take.current = takeHandoff;
+  const busyRef = useRef(false);
+  const runRef = useRef<(g: boolean, t: string, p?: string) => Promise<void>>(async () => undefined);
 
   const loadRuns = useCallback(() => invoke<Run[]>("agent_runs").then(setRuns).catch(() => undefined), []);
   useEffect(() => {
-    void invoke<Provider[]>("provider_list").then((l) => setProviders(l.filter((p) => p.enabled && p.cloud_consent)));
+    void invoke<Provider[]>("provider_list").then((l) => {
+      const ok = l.filter((p) => p.enabled && p.cloud_consent);
+      setProviders(ok);
+      // an API key is usually a stronger model than the local one; the user can still pick the local model here
+      if (ok.length) setProv((o) => o || String(ok[0].id));
+      first.current = ok.length ? String(ok[0].id) : "";
+      take.current();
+    });
     void invoke<[boolean, boolean, [string, boolean][]]>("agent_state").then(([r, p, pl]) => { setBusy(r); setPaused(p); setPlan(pl); });
     void loadRuns();
+    const onHandoff = () => take.current();
+    window.addEventListener("agent-handoff", onHandoff);
     const un = listen<{ run_id: number; kind: string; text: string }>("agent", (e) => {
       const { kind, text } = e.payload;
       if (kind === "plan") return setPlan(JSON.parse(text));
       setLog((o) => (kind === "status" ? o.filter((x) => x.kind !== "status") : o).concat({ kind, text }));
       if (kind === "result") cb.current?.();
     });
-    return () => void un.then((f) => f());
+    return () => {
+      window.removeEventListener("agent-handoff", onHandoff);
+      void un.then((f) => f());
+    };
   }, [loadRuns]);
 
   const [game, setGame] = useState(false);
   const [pv, setPv] = useState(0);
-  const run = async (asGame = false) => {
+  const run = async (asGame = false, text = task, pid?: string) => {
     if (asGame) {
       try {
-        await invoke("game_new", { name: task });
+        await invoke("game_new", { name: text });
       } catch (e) {
         return setMsg(String(e));
       }
@@ -62,13 +97,15 @@ export function AgentPanel({ onChanged }: { onChanged?: () => void }) {
     setPlan([]);
     setViewRun(null);
     setMsg(null);
-    await invoke("agent_run", { task: asGame ? `Создай игру: ${task}` : task, autonomy: asGame ? "autonomous" : level, providerId: prov ? Number(prov) : null, effort: asGame ? Math.max(effort, 4) : effort, mode: asGame ? "game" : null }).catch((e) => setLog((o) => [...o, { kind: "error", text: String(e) }]));
+    await invoke("agent_run", { task: asGame ? `Создай игру: ${text}` : text, autonomy: asGame ? "autonomous" : level, providerId: (pid ?? prov) ? Number(pid ?? prov) : null, effort: asGame ? Math.max(effort, 4) : effort, mode: asGame ? "game" : null }).catch((e) => setLog((o) => [...o, { kind: "error", text: String(e) }]));
     setBusy(false);
     setPaused(false);
     await loadRuns();
     setPv((n) => n + 1);
     cb.current?.();
   };
+  runRef.current = run;
+  busyRef.current = busy;
   const reconfigure = (p: string, e: number) => {
     setProv(p);
     setEffort(e);

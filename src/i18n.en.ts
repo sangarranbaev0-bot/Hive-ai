@@ -83,6 +83,7 @@ export const EN: Record<string, string> = {
  "вставьте API-ключ": "paste an API key",
  "Подключить": "Connect",
  "Создать игру": "Create a game",
+ "Передал задачу агенту: он составит план и сделает всё сам, ход работы справа.": "Handed the task to the agent: it will plan and do everything itself, progress is on the right.",
  "Агент сам создаст папку проекта, напишет игру и покажет её здесь": "The agent creates a project folder, writes the game and shows it here",
  "Blender (3D)": "Blender (3D)",
  "агент сам строит 3D-модели и сцены. Нужен Blender с аддоном blender-mcp (его включают в Blender: Edit → Preferences → Add-ons, затем в боковой панели «Connect»)": "the agent builds 3D models and scenes itself. Needs Blender with the blender-mcp add-on (enable it in Blender: Edit → Preferences → Add-ons, then press Connect in the side panel)",

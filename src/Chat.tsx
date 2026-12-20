@@ -10,7 +10,7 @@ import Settings from "./Settings";
 import Mcp from "./Mcp";
 import Plugins, { Plugin } from "./Plugins";
 import Benchmark from "./Benchmark";
-import Agent, { AgentPanel } from "./Agent";
+import Agent, { AgentPanel, handoff, intentOf } from "./Agent";
 import Projects from "./Projects";
 import Documents, { DocsPanel } from "./Documents";
 import Memory from "./Memory";
@@ -57,6 +57,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [stream, setStream] = useState<string | null>(null);
   const [input, setInput] = useState("");
+  const [handed, setHanded] = useState("");
   const [model, setModel] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -228,9 +229,20 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
 
   const send = async (again?: string) => {
     const text = (again ?? input).trim();
-    if (!text || stream !== null || (!cloud && model !== "ready")) return;
+    if (!text || stream !== null || (!cloud && model !== "ready" && !intentOf(text))) return;
+    const todo = again === undefined && !img ? intentOf(text) : null;
+    if (todo) {
+      // "make a game / a model / a site": the agent plans and builds it, no further steps from the user
+      setDraft("");
+      handoff.v = { task: text, game: todo === "game" };
+      setSplit("agent");
+      window.dispatchEvent(new Event("agent-handoff"));
+      setHanded("Передал задачу агенту: он составит план и сделает всё сам, ход работы справа.");
+      return;
+    }
     if (again === undefined) { setDraft(""); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.style.removeProperty("height"); }
     setError(null);
+    setHanded("");
     let id = active;
     if (id === null) {
       id = await invoke<number>("chat_create");
@@ -494,6 +506,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           ))}
           {stream !== null && <div className="msg assistant md">{stream ? <Markdown text={stream} /> : note || <span className="typing" aria-label="Модель думает"><i /><i /><i /></span>}</div>}
           {stream && note && <div className="msg-note">{note}</div>}
+          {handed && <div className="msg-note">{handed}</div>}
           <div ref={bottom} />
         </div>
         {info && <div className="note" onClick={() => setInfo(null)}>{info}</div>}
