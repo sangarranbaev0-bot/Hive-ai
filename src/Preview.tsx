@@ -3,6 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 
 const rel = (u: string) => !/^([a-z]+:)?\/\//i.test(u) && !u.startsWith("data:") && !u.startsWith("/");
 
+// the sandbox has no origin, so localStorage throws and stops games that keep a high score: give them an in-memory one
+const SHIM = `<script>try{localStorage.getItem("x")}catch(e){for(const k of["localStorage","sessionStorage"]){const m={};Object.defineProperty(window,k,{value:{getItem:x=>x in m?m[x]:null,setItem:(x,v)=>{m[x]=String(v)},removeItem:x=>{delete m[x]},clear:()=>{for(const x in m)delete m[x]},key:i=>Object.keys(m)[i]??null,get length(){return Object.keys(m).length}}})}}</script>`;
+
 /** Preview of index.html from the project folder. Local CSS and JS files are inlined; the page runs in a sandbox without network access to the app. */
 export default function Preview() {
   const [doc, setDoc] = useState("");
@@ -16,7 +19,7 @@ export default function Preview() {
       for (const m of [...h.matchAll(/<script[^>]*src="([^"]+)"[^>]*><\/script>/gi)]) {
         if (rel(m[1])) h = h.replace(m[0], `<script>${(await invoke<string>("code_read", { rel: m[1] }).catch(() => "")).replace(/<\/script/gi, "<\\/script")}</script>`);
       }
-      setDoc(h);
+      setDoc(SHIM + h);
       setErr(null);
     } catch (e) {
       setErr(/index\.html|os error 2|не найден|не удаётся/i.test(String(e)) ? "Файла index.html пока нет: агент его не создал." : String(e));
