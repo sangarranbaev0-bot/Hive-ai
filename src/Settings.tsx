@@ -39,6 +39,42 @@ function Resources() {
   );
 }
 
+function Updates() {
+  const [u, setU] = useState<{ runtime_installed: string | null; runtime_latest: string | null; models: [string, string, string][] } | null>(null);
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const run = async (f: () => Promise<unknown>, ok: string) => {
+    setBusy(true); setMsg("");
+    try { await f(); setMsg(ok); setU(await invoke("update_check")); } catch (e) { setMsg(String(e)); }
+    setBusy(false);
+  };
+  const newer = u?.runtime_latest && u.runtime_installed && u.runtime_latest !== u.runtime_installed;
+  return (
+    <>
+      <b>Центр обновлений</b>
+      <div className="row">
+        <button disabled={busy} onClick={() => void run(async () => setU(await invoke("update_check")), "Проверено")}>{busy ? "…" : "Проверить обновления моделей и движка"}</button>
+      </div>
+      {u && (
+        <>
+          <small>Движок llama.cpp: установлен {u.runtime_installed ?? "версия неизвестна (установлен до появления центра обновлений)"}, последний {u.runtime_latest ?? "не удалось узнать"}</small>
+          {(newer || (u.runtime_latest && !u.runtime_installed)) && (
+            <button disabled={busy} onClick={() => window.confirm("Скачать новый llama.cpp? Если не получится, вернётся прежняя версия. Модель будет остановлена.") && void run(() => invoke("runtime_update"), "Движок обновлён")}>Обновить движок</button>
+          )}
+          {u.models.map(([id, name, st]) => (
+            <div key={id} className="row">
+              <span className="grow">{name}: {st}</span>
+              {st === "есть обновление" && <button disabled={busy} onClick={() => window.confirm(`Удалить и заново скачать ${name}?`) && void run(async () => { await invoke("delete_model", { id }); await invoke("install_model", { id }); }, "Модель обновлена")}>Скачать заново</button>}
+            </div>
+          ))}
+        </>
+      )}
+      {msg && <small className="note">{msg}</small>}
+      <small>Проверка только читает GitHub и Hugging Face, ничего не скачивает. Обновление приложения делается кнопкой обновления вверху.</small>
+    </>
+  );
+}
+
 function Stt() {
   const [st, setSt] = useState<{ exe: boolean; models: [string, boolean, string][] } | null>(null);
   const [msg, setMsg] = useState("");
@@ -165,6 +201,7 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
               <small>Используются голоса Windows на этом ПК, звук никуда не отправляется. Других голосов можно добавить в настройках Windows. Распознавание речи (микрофон) пока не реализовано.</small>
             </>
           )}
+          <Updates />
           <Resources />
           <Stt />
           <label>Команды, которые автономный агент выполняет сам

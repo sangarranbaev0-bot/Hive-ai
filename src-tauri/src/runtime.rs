@@ -132,6 +132,20 @@ pub async fn download(app: &AppHandle, url: &str, dest: &Path, label: &str, expe
     tokio::fs::rename(&part, dest).await.map_err(err)
 }
 
+pub fn installed_tag(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("VERSION")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Newest llama.cpp release tag that carries a Windows x64 zip (None when GitHub is unreachable).
+pub async fn latest_tag() -> Option<String> {
+    let body = get_text("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=5").await.ok()?;
+    let rels: Vec<serde_json::Value> = serde_json::from_str(&body).ok()?;
+    rels.iter()
+        .filter(|r| r["draft"] != true)
+        .find(|r| r["assets"].as_array().is_some_and(|a| a.iter().any(|x| x["name"].as_str().is_some_and(|n| n.contains("win") && n.contains("x64") && n.ends_with(".zip")))))
+        .and_then(|r| r["tag_name"].as_str().map(String::from))
+}
+
 pub fn exe(dir: &Path) -> std::path::PathBuf {
     dir.join("llama-server.exe")
 }
@@ -155,20 +169,22 @@ pub async fn ensure(app: &AppHandle, dir: &Path, gpu: bool) -> Result<(), String
                 .collect()
         })
     };
-    let url = rels
+    let (tag, url) = rels
         .iter()
         // llama.cpp marks every automated build as a pre-release, so only drafts are skipped.
         .filter(|r| r["draft"] != true)
         .find_map(|r| {
-            names(r).into_iter().find(|(n, _)| {
-                n.ends_with(".zip")
-                    && n.contains("win")
-                    && n.contains("x64")
-                    && n.contains(flavor)
-                    && !["cuda", "sycl", "hip", "arm64", "opencl"].iter().any(|b| n.contains(b))
-            })
+            names(r)
+                .into_iter()
+                .find(|(n, _)| {
+                    n.ends_with(".zip")
+                        && n.contains("win")
+                        && n.contains("x64")
+                        && n.contains(flavor)
+                        && !["cuda", "sycl", "hip", "arm64", "opencl"].iter().any(|b| n.contains(b))
+                })
+                .map(|(_, u)| (r["tag_name"].as_str().unwrap_or("?").to_string(), u))
         })
-        .map(|(_, u)| u)
         .ok_or_else(|| {
             let list: Vec<String> = rels.first().map_or(vec![], |r| names(r).into_iter().map(|(n, _)| n).collect());
             format!("Не найден файл llama.cpp ({flavor}) для Windows. Файлы последнего релиза: {}", list.join(", ").chars().take(400).collect::<String>())
@@ -193,7 +209,11 @@ pub async fn ensure(app: &AppHandle, dir: &Path, gpu: bool) -> Result<(), String
     .await
     .map_err(err)??;
     let _ = std::fs::remove_file(zip_path);
-    if exe(dir).exists() { Ok(()) } else { Err("В архиве llama.cpp нет llama-server.exe".into()) }
+    if !exe(dir).exists() {
+        return Err("В архиве llama.cpp нет llama-server.exe".into());
+    }
+    let _ = std::fs::write(dir.join("VERSION"), &tag);
+    Ok(())
 }
 
 #[derive(Default)]

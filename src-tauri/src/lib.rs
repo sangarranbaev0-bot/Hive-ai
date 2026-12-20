@@ -225,6 +225,9 @@ async fn install_model(app: AppHandle, db: State<'_, Db>, id: String) -> Res<()>
         let url = models::url(m);
         let sha = runtime::remote_sha256(&url).await;
         runtime::download(&app, &url, &dest, m.name, sha.as_deref()).await?;
+        if let Some(s) = &sha {
+            let _ = db::set(&*conn(&db)?, &format!("sha_{id}"), s);
+        }
     }
     let c = conn(&db)?;
     if db::get(&c, "active_model").filter(|a| installed_ids(&dir).iter().any(|m| m.id == a)).is_none() {
@@ -314,6 +317,47 @@ fn ctx_size(c: &rusqlite::Connection, cloud: bool) -> i64 {
         return 32000;
     }
     db::get(c, "ctx_size").and_then(|v| v.parse::<i64>().ok()).map_or(8192, |v| v.clamp(2048, 32768))
+}
+
+#[derive(serde::Serialize)]
+struct Updates { runtime_installed: Option<String>, runtime_latest: Option<String>, models: Vec<(String, String, String)> }
+
+/// Reads GitHub and Hugging Face; nothing is downloaded. Model state: "актуальна", "есть обновление", "не проверено".
+#[tauri::command]
+async fn update_check(app: AppHandle, db: State<'_, Db>) -> Res<Updates> {
+    let dir = data_dir(&app)?;
+    let mut models = vec![];
+    for m in installed_ids(&dir) {
+        let stored = db::get(&*conn(&db)?, &format!("sha_{}", m.id));
+        let remote = runtime::remote_sha256(&models::url(m)).await;
+        let st = match (stored, remote) {
+            (Some(a), Some(b)) => if a == b { "актуальна" } else { "есть обновление" },
+            _ => "не проверено",
+        };
+        models.push((m.id.to_string(), m.name.to_string(), st.to_string()));
+    }
+    Ok(Updates { runtime_installed: runtime::installed_tag(&dir.join("runtime")), runtime_latest: runtime::latest_tag().await, models })
+}
+
+/// Replaces llama.cpp with the newest build; the old one is kept and restored if the new one fails.
+#[tauri::command]
+async fn runtime_update(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>) -> Res<()> {
+    srv.stop();
+    let dir = data_dir(&app)?;
+    let (rt, old) = (dir.join("runtime"), dir.join("runtime.old"));
+    let d = dir.clone();
+    let gpu = tokio::task::spawn_blocking(move || hw::detect(&d).gpu.is_some()).await.map_err(err)?;
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::rename(&rt, &old).map_err(err)?;
+    let r = runtime::ensure(&app, &rt, gpu).await;
+    if r.is_err() {
+        let _ = std::fs::remove_dir_all(&rt);
+        let _ = std::fs::rename(&old, &rt);
+        return r.map_err(|e| format!("{e}. Прежняя версия возвращена"));
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    let _ = db; // models stay as they are; the Update Center never touches them
+    Ok(())
 }
 
 #[derive(serde::Serialize)]
@@ -1792,7 +1836,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, doc_add, resource_state, stt_status, stt_install, stt_transcribe, doc_list, doc_remove, doc_refresh, doc_search, doc_text, memory_list, memory_save, memory_delete, memory_clear, memory_enable, memory_export, chats_clear_all, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, doc_add, resource_state, update_check, runtime_update, stt_status, stt_install, stt_transcribe, doc_list, doc_remove, doc_refresh, doc_search, doc_text, memory_list, memory_save, memory_delete, memory_clear, memory_enable, memory_export, chats_clear_all, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())
