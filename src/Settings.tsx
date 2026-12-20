@@ -1,3 +1,4 @@
+import { canSpeak, speak, voiceCfg, voices } from "./voice";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Provider } from "./Providers";
@@ -76,6 +77,21 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
             </select>
           </label>
           <small>Больше контекст — длиннее память чата, но больше оперативной памяти. Старые сообщения, которые не влезли, не отправляются модели. Применится при следующем запуске модели.</small>
+          {canSpeak() && (
+            <>
+              <label>Голос для озвучивания ответов
+                <select defaultValue={voiceCfg.name()} onChange={(e) => voiceCfg.set("voice_name", e.target.value)}>
+                  <option value="">Выбирать по языку текста</option>
+                  {voices().map((x) => <option key={x.name} value={x.name}>{x.name} ({x.lang})</option>)}
+                </select>
+              </label>
+              <label>Скорость речи
+                <input type="range" min="0.6" max="1.6" step="0.1" defaultValue={voiceCfg.rate()} onChange={(e) => voiceCfg.set("voice_rate", e.target.value)} />
+              </label>
+              <button onClick={() => speak("Проверка голоса. Hello, this is a voice test.")}>Проверить голос</button>
+              <small>Используются голоса Windows на этом ПК, звук никуда не отправляется. Других голосов можно добавить в настройках Windows. Распознавание речи (микрофон) пока не реализовано.</small>
+            </>
+          )}
           <label>Команды, которые автономный агент выполняет сам
             <textarea rows={4} value={v.agent_allow || DEFAULT_ALLOW} onChange={(e) => setV({ ...v, agent_allow: e.target.value })} onBlur={(e) => void put("agent_allow", e.target.value)} />
           </label>

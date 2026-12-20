@@ -13,6 +13,7 @@ import Agent, { AgentPanel } from "./Agent";
 import Projects from "./Projects";
 import Documents, { DocsPanel } from "./Documents";
 import Memory from "./Memory";
+import { canSpeak, speak, stopSpeaking } from "./voice";
 import Preview from "./Preview";
 import CodeWorkspace, { Diff, Term } from "./CodeWorkspace";
 
@@ -47,6 +48,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const [showProj, setShowProj] = useState(false);
   const [showDocs, setShowDocs] = useState(false);
   const [showMem, setShowMem] = useState(false);
+  const [speaking, setSpeaking] = useState<number | null>(null);
   const [projects, setProjects] = useState<{ id: number; name: string }[]>([]);
   const [project, setProject] = useState<number | null>(null);
   const [split, setSplit] = useState<"none" | "code" | "terminal" | "agent" | "preview" | "docs">("none");
@@ -337,6 +339,9 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
                   {m.role === "user" && <button onClick={() => void edit(m)}>Изменить</button>}
                   {m.role === "assistant" && i === msgs.length - 1 && <button onClick={() => void regenerate(i)}>Повторить</button>}
                   <button onClick={() => void navigator.clipboard?.writeText(m.content)}>Копировать</button>
+                  {m.role === "assistant" && canSpeak() && (speaking === i
+                    ? <button onClick={() => { stopSpeaking(); setSpeaking(null); }}>Стоп</button>
+                    : <button onClick={() => { setSpeaking(i); if (!speak(m.content, () => setSpeaking(null))) setSpeaking(null); }}>Озвучить</button>)}
                 </div>
               )}
             </div>
