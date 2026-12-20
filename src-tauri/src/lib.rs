@@ -535,6 +535,10 @@ async fn provider_quick_add(db: State<'_, Db>, api_key: String) -> Res<QuickAdd>
                 continue;
             }
         };
+        if let Err(e) = cloud::verify_key(&probe, &key).await {
+            errors.push(format!("{}: {e}", preset.name));
+            continue;
+        }
         let picked = providers::pick(&ids, preset);
         let Some(main) = picked.first().cloned() else {
             errors.push(format!("{}: ключ работает, но подходящих моделей нет", preset.name));
@@ -546,7 +550,8 @@ async fn provider_quick_add(db: State<'_, Db>, api_key: String) -> Res<QuickAdd>
         let id = providers::save(&c, &providers::Provider { id, model: main.clone(), fallbacks: picked[1..].join(","), ..probe })?;
         providers::consent(&c, id).map_err(err)?;
         secrets::set(id, &key)?;
-        if db::get(&c, "auto_cloud").is_none_or(|v| v.is_empty()) {
+        // Auto Select goes to the newest connection unless the chosen one still exists
+        if db::get(&c, "auto_cloud").and_then(|v| v.parse::<i64>().ok()).is_none_or(|old| providers::get(&c, old).is_err()) {
             db::set(&c, "auto_cloud", &id.to_string()).map_err(err)?;
         }
         return Ok(QuickAdd { id, name: preset.name.into(), model: main, fallbacks: picked[1..].to_vec() });

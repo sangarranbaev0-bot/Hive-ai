@@ -293,6 +293,14 @@ pub async fn list_models(p: &Provider, key: Option<String>) -> Result<Vec<String
     Ok(all_models(p, key).await?.into_iter().take(60).collect())
 }
 
+/// Some APIs list their models without a key (OpenRouter), so a working list proves nothing there: ask an endpoint that needs the key.
+pub async fn verify_key(p: &Provider, key: &str) -> Result<(), String> {
+    if p.base_url.contains("openrouter.ai") {
+        checked(request(p, Some(key), reqwest::Method::GET, "/key")?).await?;
+    }
+    Ok(())
+}
+
 /// Every model id the API lists (Gemini prefixes them with "models/", which chat requests do not accept).
 pub async fn all_models(p: &Provider, key: Option<String>) -> Result<Vec<String>, String> {
     let v: Value = checked(request(p, key.as_deref(), reqwest::Method::GET, "/models")?).await?.json().await.map_err(err)?;
