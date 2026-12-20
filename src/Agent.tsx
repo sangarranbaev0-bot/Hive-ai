@@ -26,6 +26,7 @@ export function AgentPanel({ onChanged }: { onChanged?: () => void }) {
   const [runs, setRuns] = useState<Run[]>([]);
   const [viewRun, setViewRun] = useState<number | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [pcLog, setPcLog] = useState<[number, string, string, boolean, boolean, string][]>([]);
   const cb = useRef(onChanged);
   cb.current = onChanged;
 
@@ -115,6 +116,13 @@ export function AgentPanel({ onChanged }: { onChanged?: () => void }) {
           {lastRun !== null && <button onClick={() => void undo(lastRun)} title="Отменить изменения файлов выбранного запуска">Отменить изменения</button>}
         </div>
       )}
+      <details onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && void invoke<typeof pcLog>("pc_log").then(setPcLog)}>
+        <summary>Журнал управления компьютером</summary>
+        <div className="out">
+          {pcLog.length === 0 && "Записей нет"}
+          {pcLog.map(([ts, op, args, ok, done, res], i) => <div key={i}><small>{new Date(ts * 1000).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" })} · {op} · {ok ? (done ? "выполнено" : "ошибка") : "отклонено"}</small><pre>{args} → {res.slice(0, 200)}</pre></div>)}
+        </div>
+      </details>
       {runs.length > 0 && (
         <details>
           <summary>Журнал запусков ({runs.length})</summary>

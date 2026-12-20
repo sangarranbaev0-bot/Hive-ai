@@ -143,6 +143,15 @@ const MIGRATIONS: &[&str] = &[
         done INTEGER NOT NULL DEFAULT 0
      );
      ALTER TABLE chats ADD COLUMN project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL;",
+    "CREATE TABLE pc_log (
+        id INTEGER PRIMARY KEY,
+        ts INTEGER NOT NULL,
+        op TEXT NOT NULL,
+        args TEXT NOT NULL,
+        approved INTEGER NOT NULL,
+        ok INTEGER NOT NULL,
+        result TEXT NOT NULL
+     );",
 ];
 
 #[derive(Serialize)]

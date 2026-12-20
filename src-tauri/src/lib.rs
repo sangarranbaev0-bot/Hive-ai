@@ -3,6 +3,7 @@ mod benchmark;
 mod chat;
 mod cloud;
 mod code;
+mod computer;
 mod db;
 mod hw;
 mod mcp;
@@ -174,7 +175,7 @@ fn hw_notice_take(db: State<Db>) -> Res<Option<String>> {
     Ok(n)
 }
 
-const SETTING_KEYS: &[&str] = &["default_effort", "default_length", "gpu_mode", "auto_cloud", "mcp_in_chat", "ctx_size", "agent_allow"];
+const SETTING_KEYS: &[&str] = &["default_effort", "default_length", "gpu_mode", "auto_cloud", "mcp_in_chat", "ctx_size", "agent_allow", "pc_dirs"];
 
 #[tauri::command]
 fn setting_get(db: State<Db>, key: String) -> Res<String> {
@@ -193,6 +194,7 @@ fn setting_set(db: State<Db>, key: String, value: String) -> Res<()> {
         "auto_cloud" => value.is_empty() || value.parse::<i64>().is_ok(),
         "mcp_in_chat" => ["0", "1"].contains(&value.as_str()),
         "agent_allow" => value.len() <= 2000,
+        "pc_dirs" => value.len() <= 4000,
         "ctx_size" => ["2048", "4096", "8192", "16384", "32768"].contains(&value.as_str()),
         _ => false,
     };
@@ -931,6 +933,17 @@ fn agent_tools(with_files: bool) -> Vec<(String, Value)> {
         t("agent", "set_plan", "Записать или заменить план: steps — список коротких шагов", &["steps"]),
         t("agent", "step_done", "Отметить шаг плана выполненным (index с 1)", &["index"]),
     ];
+    v.extend([
+        t("pc", "system_info", "Сведения о компьютере: ОС, процессор, ОЗУ, свободное место на дисках", &[]),
+        t("pc", "list_dir", "Содержимое папки на компьютере (полный путь, только разрешённые папки)", &["path"]),
+        t("pc", "find_files", "Найти файлы и папки по части имени внутри папки", &["path", "name"]),
+        t("pc", "make_dir", "Создать папку (полный путь)", &["path"]),
+        t("pc", "move_item", "Переместить или переименовать файл или папку; существующее не перезаписывается", &["from", "to"]),
+        t("pc", "copy_item", "Скопировать файл или папку", &["from", "to"]),
+        t("pc", "trash_item", "Убрать файл или папку в корзину .nexus-trash (удаления насовсем нет)", &["path"]),
+        t("pc", "backup", "Сделать резервную копию папки в новый .zip", &["path", "zip"]),
+        t("pc", "open_item", "Открыть файл программой по умолчанию или ссылку http(s) в браузере", &["target"]),
+    ]);
     if with_files {
         v.extend([
             t("code", "list_files", "Список файлов и папок (path: папка относительно корня, пусто = корень)", &["path"]),
@@ -948,6 +961,9 @@ async fn agent_own_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: Option<&
     use agent::Kind;
     let s = |k: &str| args[k].as_str().unwrap_or("").to_string();
     let ask = |kind: Kind, allowed: bool| agent::needs_ask(level, kind, allowed);
+    if matches!(tool, "system_info" | "list_dir" | "find_files" | "make_dir" | "move_item" | "copy_item" | "trash_item" | "backup" | "open_item") {
+        return agent_pc_tool(app, db, mcp, level, tool, args).await;
+    }
     match tool {
         "set_plan" => {
             let steps: Vec<String> = args["steps"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
@@ -1005,6 +1021,61 @@ async fn agent_own_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: Option<&
         }
         _ => Err(format!("Нет инструмента {tool}")),
     }
+}
+
+/// Computer Control tools of the agent: only the folders allowed in Settings, always logged.
+/// Deleting (to the trash) and starting programs or links are asked about on every level, even AUTONOMOUS.
+async fn agent_pc_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, level: agent::Level, tool: &str, args: &Value) -> Result<String, String> {
+    use agent::Kind;
+    let s = |k: &str| args[k].as_str().unwrap_or("").to_string();
+    let allowed = computer::dirs(&db::get(&*conn(db)?, "pc_dirs").unwrap_or_default());
+    let always = matches!(tool, "trash_item") || (tool == "open_item" && (computer::is_executable(&s("target")) || s("target").starts_with("http")));
+    let kind = match tool {
+        "system_info" | "list_dir" | "find_files" => Kind::Read,
+        "trash_item" => Kind::Command,
+        "open_item" if always => Kind::Command,
+        _ => Kind::Write,
+    };
+    // the action is shown first: what exactly will happen
+    let (approved, r) = if agent::needs_ask(level, kind, false) || (always && kind == Kind::Command) {
+        if mcp.ask(app, "Управление компьютером", tool, args).await { (true, None) } else { (false, Some(Err("Отклонено пользователем".to_string()))) }
+    } else {
+        (true, None)
+    };
+    let r = match r {
+        Some(r) => r,
+        None => match tool {
+            "system_info" => Ok(computer::system_info()),
+            "list_dir" => computer::list(&allowed, &s("path")).map(|v| v.iter().map(|i| format!("{}{}", i.name, if i.dir { "/" } else { "" })).collect::<Vec<_>>().join("\n")),
+            "find_files" => computer::find(&allowed, &s("path"), &s("name")).map(|v| v.join("\n")),
+            "make_dir" => computer::mkdir(&allowed, &s("path")),
+            "move_item" => computer::mv(&allowed, &s("from"), &s("to")),
+            "copy_item" => computer::copy(&allowed, &s("from"), &s("to")),
+            "trash_item" => computer::trash(&allowed, &s("path"), code::now()),
+            "backup" => computer::backup(&allowed, &s("path"), &s("zip")),
+            _ => computer::open_target(&allowed, &s("target")).map(|t| {
+                open_url(&t);
+                format!("Открыто: {t}")
+            }),
+        },
+    };
+    let text = r.as_ref().map_or_else(Clone::clone, Clone::clone);
+    let _ = conn(db)?.execute("INSERT INTO pc_log(ts, op, args, approved, ok, result) VALUES (?1,?2,?3,?4,?5,?6)", rusqlite::params![code::now(), tool, args.to_string(), approved, r.is_ok(), text.chars().take(2000).collect::<String>()]);
+    r
+}
+
+#[tauri::command]
+fn pc_log(db: State<Db>) -> Res<Vec<(i64, String, String, bool, bool, String)>> {
+    let c = conn(&db)?;
+    let mut s = c.prepare("SELECT ts, op, args, approved, ok, result FROM pc_log ORDER BY id DESC LIMIT 100").map_err(err)?;
+    let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    Ok(v)
+}
+
+/// Is a folder usable for computer control (exists)? For the settings screen.
+#[tauri::command]
+fn pc_dirs_check(text: String) -> Vec<(String, bool)> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| (l.to_string(), std::path::Path::new(l).is_dir())).collect()
 }
 
 /// The model of the next step: the local one that is running, or a provider that may be used right now.
@@ -1511,7 +1582,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())

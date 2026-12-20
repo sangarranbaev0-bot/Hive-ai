@@ -586,7 +586,7 @@ pub fn tool_prompt(tools: &[(String, Value)]) -> String {
     let mut s = String::from(
         "У тебя есть инструменты. Если нужен инструмент, ответь ТОЛЬКО блоком такого вида и жди результата:\n```tool\n{\"server\":\"имя сервера\",\"tool\":\"имя инструмента\",\"args\":{}}\n```\nЕсли инструмент не нужен, отвечай как обычно. Инструменты:\n",
     );
-    for (srv, t) in tools.iter().take(20) {
+    for (srv, t) in tools.iter().take(40) {
         let params: Vec<&str> = t["inputSchema"]["properties"].as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
         let d: String = t["description"].as_str().unwrap_or("").chars().take(160).collect();
         s.push_str(&format!("- {srv}/{}: {d} (параметры: {})\n", t["name"].as_str().unwrap_or("?"), params.join(", ")));

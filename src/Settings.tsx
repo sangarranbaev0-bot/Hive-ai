@@ -8,10 +8,12 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
   const [v, setV] = useState<Record<string, string>>({});
   const [providers, setProviders] = useState<Provider[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
+  const [dirsCheck, setDirsCheck] = useState<[string, boolean][]>([]);
 
   useEffect(() => {
-    void Promise.all(["default_effort", "default_length", "gpu_mode", "auto_cloud", "ctx_size", "agent_allow"].map(async (k) => [k, await invoke<string>("setting_get", { key: k })] as const)).then((r) => setV(Object.fromEntries(r)));
+    void Promise.all(["default_effort", "default_length", "gpu_mode", "auto_cloud", "ctx_size", "agent_allow", "pc_dirs"].map(async (k) => [k, await invoke<string>("setting_get", { key: k })] as const)).then((r) => setV(Object.fromEntries(r)));
     void invoke<Provider[]>("provider_list").then(setProviders);
+    void invoke<string>("setting_get", { key: "pc_dirs" }).then((t) => invoke<[string, boolean][]>("pc_dirs_check", { text: t }).then(setDirsCheck));
   }, []);
 
   const put = async (key: string, value: string) => {
@@ -78,6 +80,11 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
             <textarea rows={4} value={v.agent_allow || DEFAULT_ALLOW} onChange={(e) => setV({ ...v, agent_allow: e.target.value })} onBlur={(e) => void put("agent_allow", e.target.value)} />
           </label>
           <small>Одна команда в строке; подходит команда целиком или с аргументами. Цепочки (; && | &gt;) не разрешаются никогда. Работает только на уровне «Автономно».</small>
+          <label>Папки для управления компьютером (агент работает только в них)
+            <textarea rows={3} value={v.pc_dirs ?? ""} placeholder={"C:\\Users\\Я\\Documents\\Рабочее"} onChange={(e) => setV({ ...v, pc_dirs: e.target.value })} onBlur={(e) => { void put("pc_dirs", e.target.value); void invoke<[string, boolean][]>("pc_dirs_check", { text: e.target.value }).then(setDirsCheck); }} />
+          </label>
+          {dirsCheck.filter(([, ok]) => !ok).map(([p]) => <small key={p} className="err">Нет такой папки: {p}</small>)}
+          <small>По одной в строке. Пока список пуст, агент не трогает файлы вне папки проекта. Файлы только перемещаются и копируются без перезаписи; «удаление» уносит в папку .nexus-trash внутри этой папки. Удаление и запуск программ или ссылок агент всегда подтверждает с вами.</small>
           <label>Облако для сложных запросов в Auto Select
             <select value={v.auto_cloud ?? ""} onChange={(e) => void pickCloud(e.target.value)}>
               <option value="">Нет, только локально</option>
