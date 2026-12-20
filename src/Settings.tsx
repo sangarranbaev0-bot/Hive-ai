@@ -45,6 +45,19 @@ function Resources() {
   );
 }
 
+function Autostart() {
+  const [on, setOn] = useState(false);
+  const [err, setErr] = useState("");
+  useEffect(() => { void invoke<boolean>("autostart_get").then(setOn).catch(() => {}); }, []);
+  return (
+    <section>
+      <label className="check"><input type="checkbox" checked={on} onChange={(e) => { const v = e.target.checked; setErr(""); void invoke("autostart_set", { on: v }).then(() => setOn(v)).catch((x) => setErr(String(x))); }} /> Запускать вместе с Windows (в трее, окно скрыто)</label>
+      <p className="hint">Иконка в трее всегда есть: щелчок открывает окно. Сочетание Ctrl+Alt+H тоже открывает окно.</p>
+      {err && <p className="err">{err}</p>}
+    </section>
+  );
+}
+
 function Updates() {
   const [u, setU] = useState<{ runtime_installed: string | null; runtime_latest: string | null; models: [string, string, string][] } | null>(null);
   const [msg, setMsg] = useState("");
@@ -184,6 +197,12 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
               <option value="0.9">90%</option><option value="1">100%</option><option value="1.1">110%</option><option value="1.25">125%</option><option value="1.5">150%</option>
             </select>
           </label>
+          <label>Размер текста в чате: {localStorage.getItem("ui_font") ?? "15.5"} px
+            <input type="range" min="13" max="19" step="0.5" defaultValue={localStorage.getItem("ui_font") ?? "15.5"} onChange={(e) => { localStorage.setItem("ui_font", e.target.value); document.documentElement.style.setProperty("--fs", e.target.value + "px"); }} />
+          </label>
+          <label>Ширина колонки чата: {localStorage.getItem("ui_col") ?? "760"} px
+            <input type="range" min="560" max="1100" step="20" defaultValue={localStorage.getItem("ui_col") ?? "760"} onChange={(e) => { localStorage.setItem("ui_col", e.target.value); document.documentElement.style.setProperty("--col", e.target.value + "px"); }} />
+          </label>
           <label>Усилие ИИ для новых чатов
             <select value={v.default_effort || "3"} onChange={(e) => void put("default_effort", e.target.value)}>
               {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}
@@ -227,7 +246,7 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
               <small>Используются голоса Windows на этом ПК, звук никуда не отправляется. Других голосов можно добавить в настройках Windows.</small>
             </>
           )}
-          {tab === "system" && (<><Updates /><Resources /></>)}
+          {tab === "system" && (<><Autostart /><Updates /><Resources /></>)}
           {tab === "voice" && <Stt />}
 {tab === "agent" && (
 <>

@@ -18,6 +18,7 @@ mod providers;
 mod pty;
 mod runtime;
 mod secrets;
+mod shell;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -1873,10 +1874,50 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
     failure.map_or(Ok(()), Err)
 }
 
+#[tauri::command]
+fn ui_ready(app: tauri::AppHandle) {
+    if !shell::hidden_start() {
+        shell::show(&app);
+    }
+}
+
+#[tauri::command]
+fn autostart_get() -> bool {
+    shell::autostart_get()
+}
+
+#[tauri::command]
+fn autostart_set(on: bool) -> Result<(), String> {
+    shell::autostart_set(on)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _, e| {
+                    if e.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        shell::show(app);
+                    }
+                })
+                .build(),
+        )
         .setup(|app| {
+            {
+                use tauri_plugin_global_shortcut::GlobalShortcutExt;
+                // Ctrl+Alt+H brings the window back; a busy shortcut is not fatal.
+                let _ = app.global_shortcut().register("ctrl+alt+h");
+                let _ = shell::tray(app.handle());
+                // If the interface never reports ready, show the window anyway.
+                let h = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                    if !shell::hidden_start() {
+                        shell::show(&h);
+                    }
+                });
+            }
             let dir = data_dir(app.handle())?;
             std::fs::create_dir_all(&dir)?;
             let path = dir.join("nexus.db");
@@ -1902,7 +1943,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, pty_open, pty_write, pty_resize, pty_close, doc_add, resource_state, update_check, runtime_update, stt_status, stt_install, stt_transcribe, doc_list, doc_remove, doc_refresh, doc_search, doc_text, memory_list, memory_save, memory_delete, memory_clear, memory_enable, memory_export, chats_clear_all, chats_import, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, pty_open, pty_write, pty_resize, pty_close, ui_ready, autostart_get, autostart_set, doc_add, resource_state, update_check, runtime_update, stt_status, stt_install, stt_transcribe, doc_list, doc_remove, doc_refresh, doc_search, doc_text, memory_list, memory_save, memory_delete, memory_clear, memory_enable, memory_export, chats_clear_all, chats_import, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())

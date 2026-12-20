@@ -62,3 +62,10 @@ jobs:
       - name: Audit npm dependencies
         continue-on-error: true
         run: npm audit --omit=dev --audit-level=high
+      - name: Installer size check
+        shell: bash
+        run: |
+          f=$(ls src-tauri/target/release/bundle/nsis/*-setup.exe | head -1)
+          mb=$(( $(stat -c %s "$f") / 1048576 ))
+          echo "Installer: $mb MB"
+          [ "$mb" -le 30 ] || { echo "::error::Installer is $mb MB, limit is 30 MB"; exit 1; }
