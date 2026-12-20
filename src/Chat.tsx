@@ -9,7 +9,7 @@ import Settings from "./Settings";
 import Mcp from "./Mcp";
 import Plugins, { Plugin } from "./Plugins";
 
-type ChatItem = { id: number; title: string; provider_id: number | null; effort: number; length: string; auto_model: boolean; persona: number | null };
+type ChatItem = { id: number; title: string; provider_id: number | null; effort: number; length: string; auto_model: boolean; persona: number | null; favorite: boolean };
 const EFFORT = ["1 · Быстро", "2 · Лёгкий", "3 · Обычный", "4 · С планом", "5 · Глубокий (план + проверка)"];
 const LENGTH: [string, string][] = [["short", "Кратко"], ["standard", "Обычно"], ["detailed", "Подробно"], ["max", "Максимально"]];
 type Msg = { id: number; role: string; content: string; model: string | null };
@@ -36,13 +36,15 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const [showPl, setShowPl] = useState(false);
   const [personas, setPersonas] = useState<Plugin[]>([]);
   const [pendingPersona, setPendingPersona] = useState<number | null>(null);
+  const [archived, setArchived] = useState(false);
+  const [ctx, setCtx] = useState<[number, number, number] | null>(null);
   const [ask, setAsk] = useState<{ id: number; server: string; tool: string; args: unknown } | null>(null);
   const activeRef = useRef<number | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
   activeRef.current = active;
 
   const loadProviders = useCallback(() => invoke<Provider[]>("provider_list").then(setProviders), []);
-  const loadChats = useCallback(() => invoke<ChatItem[]>("chat_search", { q: query }).then(setChats), [query]);
+  const loadChats = useCallback(() => invoke<ChatItem[]>("chat_search", { q: query, archived }).then(setChats), [query, archived]);
   const loadPersonas = useCallback(() => invoke<Plugin[]>("plugin_list").then((l) => setPersonas(l.filter((p) => p.kind === "gpt" && p.enabled))), []);
   const loadDefaults = useCallback(async () => {
     const [e, l] = await Promise.all([invoke<string>("setting_get", { key: "default_effort" }), invoke<string>("setting_get", { key: "default_length" })]);
@@ -85,6 +87,12 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: "end" });
   }, [msgs, stream]);
+
+  useEffect(() => {
+    if (active === null || stream !== null) return setCtx(null);
+    const pid = chats.find((c) => c.id === active)?.provider_id ?? null;
+    void invoke<[number, number, number]>("chat_context", { chatId: active, providerId: pid }).then(setCtx);
+  }, [active, msgs, stream, chats]);
 
   const chat = chats.find((c) => c.id === active);
   const current = active !== null ? chat?.provider_id ?? null : pending;
@@ -132,10 +140,10 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     await loadChats();
   };
 
-  const send = async () => {
-    const text = input.trim();
+  const send = async (again?: string) => {
+    const text = (again ?? input).trim();
     if (!text || stream !== null || (!cloud && model !== "ready")) return;
-    setInput("");
+    if (again === undefined) setInput("");
     setError(null);
     let id = active;
     if (id === null) {
@@ -159,6 +167,32 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     void loadChats();
   };
 
+  // Edit: the message and everything after it go, the text returns to the input. Regenerate: only the answer goes.
+  const edit = async (m: Msg) => {
+    if (active === null || stream !== null || !window.confirm("Это сообщение и все ответы после него будут удалены. Продолжить?")) return;
+    await invoke("chat_truncate", { chatId: active, msgId: m.id });
+    setInput(m.content);
+    await loadMsgs(active);
+  };
+  const regenerate = async (i: number) => {
+    if (active === null || stream !== null || i < 1) return;
+    await invoke("chat_truncate", { chatId: active, msgId: msgs[i - 1].id });
+    setMsgs(msgs.slice(0, i - 1));
+    await send(msgs[i - 1].content);
+  };
+  const attach = async (f: File | undefined) => {
+    if (!f) return;
+    if (f.size > 200_000) return setError("Файл больше 200 КБ. Для больших файлов нужен этап «Работа с файлами».");
+    const text = await f.text();
+    if (text.includes("\u0000")) return setError("Поддерживаются только текстовые файлы.");
+    setInput((i) => `${i ? i + "\n\n" : ""}Файл ${f.name}:\n\`\`\`\n${text}\n\`\`\``);
+  };
+  const flag = async (id: number, f: "favorite" | "archived", on: boolean) => {
+    await invoke("chat_flag", { id, flag: f, on });
+    if (f === "archived" && active === id) setActive(null);
+    await loadChats();
+  };
+
   const remove = async (id: number) => {
     if (!window.confirm("Удалить чат?")) return;
     await invoke("chat_delete", { id });
@@ -171,6 +205,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
       <aside>
         <button className="primary" onClick={() => setActive(null)}>+ Новый чат</button>
         <input className="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск по чатам" aria-label="Поиск по чатам" />
+        <button onClick={() => setArchived(!archived)}>{archived ? "← Обычные чаты" : "Архив"}</button>
         <div className="list">
           {chats.map((c) => (
             <div key={c.id} className={"item" + (c.id === active ? " on" : "")} onClick={() => setActive(c.id)}>
@@ -188,6 +223,8 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
               ) : (
                 <span title="Двойной щелчок — переименовать" onDoubleClick={() => setRenaming(c.id)}>{c.title}</span>
               )}
+              <button aria-label={c.favorite ? "Убрать из избранного" : "В избранное"} onClick={(e) => { e.stopPropagation(); void flag(c.id, "favorite", !c.favorite); }}>{c.favorite ? "★" : "☆"}</button>
+              <button aria-label={archived ? "Вернуть из архива" : "В архив"} title={archived ? "Вернуть из архива" : "В архив"} onClick={(e) => { e.stopPropagation(); void flag(c.id, "archived", !archived); }}>{archived ? "↩" : "▤"}</button>
               <button aria-label="Удалить чат" onClick={(e) => { e.stopPropagation(); void remove(c.id); }}>×</button>
             </div>
           ))}
@@ -240,6 +277,13 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           {msgs.map((m, i) => (
             <div key={i} className={"msg " + m.role + (m.role === "assistant" ? " md" : "")}>
               {m.role === "assistant" ? <Markdown text={m.content} /> : m.content}
+              {stream === null && m.id > 0 && (
+                <div className="msg-actions">
+                  {m.role === "user" && <button onClick={() => void edit(m)}>Изменить</button>}
+                  {m.role === "assistant" && i === msgs.length - 1 && <button onClick={() => void regenerate(i)}>Повторить</button>}
+                  <button onClick={() => void navigator.clipboard?.writeText(m.content)}>Копировать</button>
+                </div>
+              )}
             </div>
           ))}
           {stream !== null && <div className="msg assistant md">{stream ? <Markdown text={stream} /> : note || "…"}</div>}
@@ -248,7 +292,13 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         </div>
         {info && <div className="note" onClick={() => setInfo(null)}>{info}</div>}
         {error && <div className="err">{error}</div>}
+        {ctx && (
+          <div className="ctx" title="Модели отправляется только то, что помещается в контекст (60% окна; остальное — ответ и инструменты). Размер локального контекста — в настройках.">
+            Контекст: ~{ctx[0]} из {Math.floor((ctx[1] * 6) / 10)} токенов{ctx[2] > 0 && ` · ${ctx[2]} старых сообщ. модель уже не видит`}
+          </div>
+        )}
         <div className="composer">
+          <label className="attach" title="Вставить текстовый файл в сообщение">📎<input type="file" hidden onChange={(e) => { void attach(e.target.files?.[0]); e.target.value = ""; }} /></label>
           <textarea
             value={input}
             placeholder="Напишите сообщение (Enter — отправить, Shift+Enter — новая строка)"
@@ -263,7 +313,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           {stream !== null ? (
             <button onClick={() => invoke("chat_stop")}>Стоп</button>
           ) : (
-            <button className="primary" disabled={(!cloud && model !== "ready") || !input.trim()} onClick={send}>Отправить</button>
+            <button className="primary" disabled={(!cloud && model !== "ready") || !input.trim()} onClick={() => void send()}>Отправить</button>
           )}
         </div>
       </section>

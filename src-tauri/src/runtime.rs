@@ -219,12 +219,12 @@ impl Server {
             && self.child.lock().unwrap().as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
     }
 
-    pub async fn start(&self, exe: &Path, model: &Path, ngl: u32) -> Result<u16, String> {
+    pub async fn start(&self, exe: &Path, model: &Path, ngl: u32, ctx: u32) -> Result<u16, String> {
         self.stop();
         let port = std::net::TcpListener::bind("127.0.0.1:0").map_err(err)?.local_addr().map_err(err)?.port();
         let args: Vec<String> = vec![
             "-m".into(), model.to_string_lossy().into_owned(),
-            "-c".into(), "8192".into(),
+            "-c".into(), ctx.to_string(),
             "--host".into(), "127.0.0.1".into(),
             "--port".into(), port.to_string(),
             "-ngl".into(), ngl.to_string(),

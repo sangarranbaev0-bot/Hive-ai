@@ -8,7 +8,7 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
   const [msg, setMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    void Promise.all(["default_effort", "default_length", "gpu_mode", "auto_cloud"].map(async (k) => [k, await invoke<string>("setting_get", { key: k })] as const)).then((r) => setV(Object.fromEntries(r)));
+    void Promise.all(["default_effort", "default_length", "gpu_mode", "auto_cloud", "ctx_size"].map(async (k) => [k, await invoke<string>("setting_get", { key: k })] as const)).then((r) => setV(Object.fromEntries(r)));
     void invoke<Provider[]>("provider_list").then(setProviders);
   }, []);
 
@@ -66,6 +66,12 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
             </select>
           </label>
           <small>Применится при следующем запуске модели.</small>
+          <label>Размер контекста локальной модели
+            <select value={v.ctx_size || "8192"} onChange={(e) => void put("ctx_size", e.target.value)}>
+              {[2048, 4096, 8192, 16384, 32768].map((n) => <option key={n} value={n}>{n} токенов</option>)}
+            </select>
+          </label>
+          <small>Больше контекст — длиннее память чата, но больше оперативной памяти. Старые сообщения, которые не влезли, не отправляются модели. Применится при следующем запуске модели.</small>
           <label>Облако для сложных запросов в Auto Select
             <select value={v.auto_cloud ?? ""} onChange={(e) => void pickCloud(e.target.value)}>
               <option value="">Нет, только локально</option>

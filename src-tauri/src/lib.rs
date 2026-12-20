@@ -109,22 +109,22 @@ async fn launch(app: &AppHandle, db: &Db, srv: &runtime::Server, id: &str) -> Re
         return Err("Модель не установлена".into());
     }
     let h = hardware(app).await?;
-    let cpu_only = {
+    let (cpu_only, ctx) = {
         let c = conn(db)?;
         if hw::changed(&c, &hw::fingerprint(&h)) {
             let rec = models::find(models::recommend(&h.class)).map_or("", |m| m.name);
             let _ = db::set(&c, "hw_notice", &format!("Железо изменилось: профиль {} (класс {}). Рекомендуемая модель: {rec}.", hw::profile(&h.class), h.class));
         }
-        db::get(&c, "gpu_mode").as_deref() == Some("cpu")
+        (db::get(&c, "gpu_mode").as_deref() == Some("cpu"), ctx_size(&c, false) as u32)
     };
     let ngl = match (&h.gpu, cpu_only) {
         (Some(g), false) => g.vram_mb.map_or(99, |v| models::gpu_layers(m, v as f64 / 1024.0)),
         _ => 0,
     };
     let exe = runtime::exe(&dir.join("runtime"));
-    if ngl > 0 && srv.start(&exe, &path, ngl).await.is_ok() {
+    if ngl > 0 && srv.start(&exe, &path, ngl, ctx).await.is_ok() {
     } else {
-        srv.start(&exe, &path, 0).await?;
+        srv.start(&exe, &path, 0, ctx).await?;
     }
     *srv.model.lock().map_err(err)? = m.name.to_string();
     *srv.model_id.lock().map_err(err)? = id.to_string();
@@ -170,7 +170,7 @@ fn hw_notice_take(db: State<Db>) -> Res<Option<String>> {
     Ok(n)
 }
 
-const SETTING_KEYS: &[&str] = &["default_effort", "default_length", "gpu_mode", "auto_cloud", "mcp_in_chat"];
+const SETTING_KEYS: &[&str] = &["default_effort", "default_length", "gpu_mode", "auto_cloud", "mcp_in_chat", "ctx_size"];
 
 #[tauri::command]
 fn setting_get(db: State<Db>, key: String) -> Res<String> {
@@ -188,6 +188,7 @@ fn setting_set(db: State<Db>, key: String, value: String) -> Res<()> {
         "gpu_mode" => ["auto", "cpu"].contains(&value.as_str()),
         "auto_cloud" => value.is_empty() || value.parse::<i64>().is_ok(),
         "mcp_in_chat" => ["0", "1"].contains(&value.as_str()),
+        "ctx_size" => ["2048", "4096", "8192", "16384", "32768"].contains(&value.as_str()),
         _ => false,
     };
     if !ok {
@@ -250,9 +251,37 @@ async fn delete_model(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime:
     Ok(())
 }
 
+/// Context size in tokens: local models use the `ctx_size` setting (llama-server -c), cloud ones a fixed large window.
+fn ctx_size(c: &rusqlite::Connection, cloud: bool) -> i64 {
+    if cloud {
+        return 32000;
+    }
+    db::get(c, "ctx_size").and_then(|v| v.parse::<i64>().ok()).map_or(8192, |v| v.clamp(2048, 32768))
+}
+
 #[tauri::command]
-fn chat_list(db: State<Db>) -> Res<Vec<chat::Chat>> {
-    chat::list(&*conn(&db)?).map_err(err)
+fn chat_list(db: State<Db>, archived: Option<bool>) -> Res<Vec<chat::Chat>> {
+    chat::list(&*conn(&db)?, archived.unwrap_or(false)).map_err(err)
+}
+
+#[tauri::command]
+fn chat_flag(db: State<Db>, id: i64, flag: String, on: bool) -> Res<()> {
+    chat::set_flag(&*conn(&db)?, id, &flag, on).map_err(err)
+}
+
+/// Edit / regenerate: drops this message and everything after it.
+#[tauri::command]
+fn chat_truncate(db: State<Db>, chat_id: i64, msg_id: i64) -> Res<()> {
+    chat::truncate_from(&*conn(&db)?, chat_id, msg_id).map_err(err)
+}
+
+/// (tokens the next request would carry, context size, messages that no longer fit) for the context indicator.
+#[tauri::command]
+fn chat_context(db: State<Db>, chat_id: i64, provider_id: Option<i64>) -> Res<(i64, i64, usize)> {
+    let c = conn(&db)?;
+    let size = ctx_size(&c, provider_id.is_some());
+    let (_, used, out) = chat::window(&c, chat_id, size * 6 / 10).map_err(err)?;
+    Ok((used, size, out))
 }
 
 #[tauri::command]
@@ -266,11 +295,12 @@ fn chat_rename(db: State<Db>, id: i64, title: String) -> Res<()> {
 }
 
 #[tauri::command]
-fn chat_search(db: State<Db>, q: String) -> Res<Vec<chat::Chat>> {
+fn chat_search(db: State<Db>, q: String, archived: Option<bool>) -> Res<Vec<chat::Chat>> {
+    let a = archived.unwrap_or(false);
     if q.trim().is_empty() {
-        return chat::list(&*conn(&db)?).map_err(err);
+        return chat::list(&*conn(&db)?, a).map_err(err);
     }
-    chat::search(&*conn(&db)?, q.trim()).map_err(err)
+    chat::search(&*conn(&db)?, q.trim(), a).map_err(err)
 }
 
 /// Writes the chat as Markdown to <app data>/exports and returns where, plus the text for the clipboard.
@@ -730,7 +760,8 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
         let c = conn(&db)?;
         chat::add(&c, chat_id, "user", &text, None).map_err(err)?;
         chat::auto_title(&c, chat_id, &text).map_err(err)?;
-        chat::recent(&c, chat_id, 20).map_err(err)?
+        // 60% of the context for the dialog, the rest for system text, tools and the answer
+        chat::window(&c, chat_id, ctx_size(&c, cloud_p.is_some()) * 6 / 10).map_err(err)?.0
     }
     .into_iter()
     .map(|(role, content)| json!({ "role": role, "content": content }))
@@ -864,7 +895,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())

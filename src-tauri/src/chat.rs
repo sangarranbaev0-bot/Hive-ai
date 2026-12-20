@@ -10,6 +10,7 @@ pub struct Chat {
     pub length: String,
     pub auto_model: bool,
     pub persona: Option<i64>,
+    pub favorite: bool,
 }
 
 #[derive(Serialize)]
@@ -31,17 +32,18 @@ pub fn create(c: &Connection) -> R<i64> {
 }
 
 fn chat_row(r: &rusqlite::Row) -> R<Chat> {
-    Ok(Chat { id: r.get(0)?, title: r.get(1)?, provider_id: r.get(2)?, effort: r.get(3)?, length: r.get(4)?, auto_model: r.get(5)?, persona: r.get(6)? })
+    Ok(Chat { id: r.get(0)?, title: r.get(1)?, provider_id: r.get(2)?, effort: r.get(3)?, length: r.get(4)?, auto_model: r.get(5)?, persona: r.get(6)?, favorite: r.get(7)? })
 }
 
-const CHAT_COLS: &str = "id, title, provider_id, effort, length, auto_model, persona";
+const CHAT_COLS: &str = "id, title, provider_id, effort, length, auto_model, persona, favorite";
 
 /// Chats whose title or any message contains `q` (case-insensitive for ASCII; SQLite LIKE).
-pub fn search(c: &Connection, q: &str) -> R<Vec<Chat>> {
+pub fn search(c: &Connection, q: &str, archived: bool) -> R<Vec<Chat>> {
     let like = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
     let mut s = c.prepare(&format!(
-        "SELECT {CHAT_COLS} FROM chats WHERE archived = 0 AND (title LIKE ?1 ESCAPE '\\'
-         OR id IN (SELECT chat_id FROM messages WHERE content LIKE ?1 ESCAPE '\\')) ORDER BY id DESC"
+        "SELECT {CHAT_COLS} FROM chats WHERE archived = {} AND (title LIKE ?1 ESCAPE '\\'
+         OR id IN (SELECT chat_id FROM messages WHERE content LIKE ?1 ESCAPE '\\')) ORDER BY favorite DESC, id DESC",
+        archived as i32
     ))?;
     let rows = s.query_map([like], chat_row)?;
     rows.collect()
@@ -74,8 +76,8 @@ pub fn export_md(c: &Connection, id: i64) -> R<(String, String)> {
     Ok((title, out))
 }
 
-pub fn list(c: &Connection) -> R<Vec<Chat>> {
-    let mut s = c.prepare(&format!("SELECT {CHAT_COLS} FROM chats WHERE archived = 0 ORDER BY id DESC"))?;
+pub fn list(c: &Connection, archived: bool) -> R<Vec<Chat>> {
+    let mut s = c.prepare(&format!("SELECT {CHAT_COLS} FROM chats WHERE archived = {} ORDER BY favorite DESC, id DESC", archived as i32))?;
     let rows = s.query_map([], chat_row)?;
     rows.collect()
 }
@@ -133,14 +135,45 @@ pub fn auto_title(c: &Connection, chat: i64, text: &str) -> R<()> {
     c.execute("UPDATE chats SET title = ?1 WHERE id = ?2 AND title = 'Новый чат'", params![title, chat]).map(|_| ())
 }
 
-/// Last `n` (role, content) pairs in order.
-// shortcut: fixed window of recent messages; real context management comes with the Chat polish stage.
-pub fn recent(c: &Connection, chat: i64, n: i64) -> R<Vec<(String, String)>> {
-    let mut s = c.prepare(
-        "SELECT role, content FROM (SELECT id, role, content FROM messages WHERE chat_id = ?1 ORDER BY id DESC LIMIT ?2) ORDER BY id",
-    )?;
-    let rows = s.query_map(params![chat, n], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    rows.collect()
+pub fn est_tokens(s: &str) -> i64 {
+    crate::providers::est_tokens(s) + 4
+}
+
+/// The part of the dialog that goes to the model: newest messages first until `budget` tokens are used, older ones
+/// are left out. The last message is always kept, cut if it alone is too big.
+/// Returns ((role, content) pairs in order, tokens used, number of messages left out).
+pub fn window(c: &Connection, chat: i64, budget: i64) -> R<(Vec<(String, String)>, i64, usize)> {
+    let mut s = c.prepare("SELECT role, content FROM messages WHERE chat_id = ?1 ORDER BY id DESC")?;
+    let all: Vec<(String, String)> = s.query_map(params![chat], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<R<_>>()?;
+    let (mut used, mut out) = (0i64, Vec::new());
+    for (i, (role, content)) in all.iter().enumerate() {
+        let t = est_tokens(content);
+        if i > 0 && used + t > budget {
+            break;
+        }
+        let content = if i == 0 && t > budget {
+            let keep = (budget.max(1) * 4) as usize;
+            format!("{}\n[...сообщение обрезано под размер контекста]", content.chars().take(keep).collect::<String>())
+        } else {
+            content.clone()
+        };
+        used += est_tokens(&content);
+        out.push((role.clone(), content));
+    }
+    let left_out = all.len() - out.len();
+    out.reverse();
+    Ok((out, used, left_out))
+}
+
+/// Deletes this message and every later one (edit or regenerate).
+pub fn truncate_from(c: &Connection, chat: i64, msg: i64) -> R<()> {
+    c.execute("DELETE FROM messages WHERE chat_id = ?1 AND id >= ?2", params![chat, msg]).map(|_| ())
+}
+
+/// "favorite" or "archived".
+pub fn set_flag(c: &Connection, id: i64, flag: &str, on: bool) -> R<()> {
+    let col = if flag == "favorite" { "favorite" } else { "archived" };
+    c.execute(&format!("UPDATE chats SET {col} = ?1 WHERE id = ?2"), params![on, id]).map(|_| ())
 }
 
 #[cfg(test)]
@@ -156,11 +189,11 @@ mod tests {
         add(&c, id, "user", "привет, мир", None).unwrap();
         auto_title(&c, id, "привет, мир").unwrap();
         add(&c, id, "assistant", "здравствуй", Some("m")).unwrap();
-        assert_eq!(list(&c).unwrap()[0].title, "привет, мир");
-        assert_eq!(recent(&c, id, 1).unwrap()[0].1, "здравствуй");
+        assert_eq!(list(&c, false).unwrap()[0].title, "привет, мир");
+        assert_eq!(window(&c, id, 100).unwrap().0.last().unwrap().1, "здравствуй");
         assert_eq!(messages(&c, id).unwrap().len(), 2);
-        assert_eq!(search(&c, "здравств").unwrap().len(), 1);
-        assert!(search(&c, "100%").unwrap().is_empty());
+        assert_eq!(search(&c, "здравств", false).unwrap().len(), 1);
+        assert!(search(&c, "100%", false).unwrap().is_empty());
         rename(&c, id, "  Новое имя ").unwrap();
         let (t, md) = export_md(&c, id).unwrap();
         assert_eq!(t, "Новое имя");
@@ -171,5 +204,34 @@ mod tests {
         delete(&c, id).unwrap();
         assert!(messages(&c, id).unwrap().is_empty());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn context_window_truncate_flags() {
+        let dir = std::env::temp_dir().join(format!("nexus-win-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = crate::db::open(&dir.join("t.db")).unwrap();
+        let id = create(&c).unwrap();
+        for i in 0..10 {
+            add(&c, id, if i % 2 == 0 { "user" } else { "assistant" }, &format!("сообщение номер {i} {}", "ы".repeat(36)), None).unwrap();
+        }
+        // each message is 54 chars = 14 + 4 = 18 tokens
+        let (w, used, out) = window(&c, id, 80).unwrap();
+        assert_eq!((w.len(), out), (4, 6));
+        assert!(used <= 80 && w[3].1.contains("номер 9"));
+        // one huge last message is kept, but cut
+        add(&c, id, "user", &"я".repeat(4000), None).unwrap();
+        let (w, _, _) = window(&c, id, 80).unwrap();
+        assert!(w.last().unwrap().1.contains("обрезано") && w.len() == 1);
+        // editing: this message and all later ones go
+        let all = messages(&c, id).unwrap();
+        truncate_from(&c, id, all[3].id).unwrap();
+        assert_eq!(messages(&c, id).unwrap().len(), 3);
+        // flags
+        set_flag(&c, id, "favorite", true).unwrap();
+        let other = create(&c).unwrap();
+        assert_eq!(list(&c, false).unwrap()[0].id, id, "favorites first");
+        set_flag(&c, other, "archived", true).unwrap();
+        assert_eq!((list(&c, false).unwrap().len(), list(&c, true).unwrap().len()), (1, 1));
     }
 }
