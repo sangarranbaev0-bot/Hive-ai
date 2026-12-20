@@ -36,15 +36,35 @@ impl Mode {
     }
 }
 
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct GpuLoad { pub name: String, pub util: u32, pub vram_used_mb: u32, pub vram_total_mb: u32, pub temp_c: Option<u32> }
+
+/// One line of `nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits`.
+pub fn parse_nvidia(out: &str) -> Option<GpuLoad> {
+    let p: Vec<&str> = out.lines().next()?.split(',').map(|s| s.trim()).collect();
+    if p.len() < 5 {
+        return None;
+    }
+    Some(GpuLoad { name: p[0].to_string(), util: p[1].parse().ok()?, vram_used_mb: p[2].parse().ok()?, vram_total_mb: p[3].parse().ok()?, temp_c: p[4].parse().ok() })
+}
+
+/// None without an NVIDIA card or driver (AMD/Intel cards are not monitored).
+pub fn gpu() -> Option<GpuLoad> {
+    let mut cmd = std::process::Command::new("nvidia-smi");
+    cmd.args(["--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"]);
+    let o = crate::hw::quiet(&mut cmd).output().ok().filter(|o| o.status.success())?;
+    parse_nvidia(&String::from_utf8_lossy(&o.stdout))
+}
+
 #[derive(serde::Serialize)]
-pub struct Load { pub cpu: f32, pub ram_used_mb: u64, pub ram_total_mb: u64, pub cores: usize }
+pub struct Load { pub cpu: f32, pub ram_used_mb: u64, pub ram_total_mb: u64, pub cores: usize, pub gpu: Option<GpuLoad> }
 
 pub fn sample() -> Load {
     let mut g = SYS.lock().unwrap();
     let sys = g.get_or_insert_with(|| System::new_with_specifics(RefreshKind::new().with_cpu(CpuRefreshKind::everything()).with_memory(MemoryRefreshKind::everything())));
     sys.refresh_cpu_usage();
     sys.refresh_memory();
-    Load { cpu: sys.global_cpu_usage(), ram_used_mb: sys.used_memory() / 1_000_000, ram_total_mb: sys.total_memory() / 1_000_000, cores: sys.cpus().len() }
+    Load { cpu: sys.global_cpu_usage(), ram_used_mb: sys.used_memory() / 1_000_000, ram_total_mb: sys.total_memory() / 1_000_000, cores: sys.cpus().len(), gpu: gpu() }
 }
 
 #[cfg(test)]
@@ -63,5 +83,9 @@ mod tests {
         assert_eq!(Mode::Performance.idle_limit(), 0);
         touch();
         assert!(idle_secs() < 5);
+        let g = parse_nvidia("NVIDIA GeForce GTX 1050 Ti, 37, 1204, 4096, 52\n").unwrap();
+        assert_eq!((g.util, g.vram_total_mb, g.temp_c), (37, 4096, Some(52)));
+        assert_eq!(parse_nvidia("No devices were found"), None);
+        assert_eq!(parse_nvidia("X, [N/A], 1, 2, 3"), None);
     }
 }

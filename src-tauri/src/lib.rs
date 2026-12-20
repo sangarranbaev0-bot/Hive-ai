@@ -1132,6 +1132,13 @@ fn agent_tools(with_files: bool) -> Vec<(String, Value)> {
     ];
     v.extend([
         t("docs", "search_docs", "Найти в проиндексированных документах пользователя (по словам), возвращает фрагменты с источниками", &["query"]),
+        t("pc", "window_list", "Список открытых окон (программа и заголовок)", &[]),
+        t("pc", "clipboard_get", "Прочитать текст из буфера обмена (всегда с подтверждением пользователя)", &[]),
+        t("pc", "clipboard_set", "Записать текст в буфер обмена", &["text"]),
+        t("pc", "screenshot", "Сохранить снимок экрана в PNG-файл в разрешённой папке (полный путь к новому файлу .png)", &["path"]),
+        t("pc", "type_text", "Набрать текст в активном окне (всегда с подтверждением)", &["text"]),
+        t("pc", "key_press", "Нажать клавиши в формате SendKeys, например ^c или {ENTER} (всегда с подтверждением)", &["keys"]),
+        t("pc", "mouse_click", "Кликнуть левой кнопкой в точке экрана (x, y в пикселях; всегда с подтверждением)", &["x", "y"]),
         t("pc", "system_info", "Сведения о компьютере: ОС, процессор, ОЗУ, свободное место на дисках", &[]),
         t("pc", "list_dir", "Содержимое папки на компьютере (полный путь, только разрешённые папки)", &["path"]),
         t("pc", "find_files", "Найти файлы и папки по части имени внутри папки", &["path", "name"]),
@@ -1167,7 +1174,7 @@ async fn agent_own_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: Option<&
         let hits = docs::search(&c, &s("query"), chat::active_project(&c), 5)?;
         return Ok(if hits.is_empty() { "Ничего не найдено".to_string() } else { hits.iter().map(|h| format!("{} (фрагмент {}):\n{}", h.name, h.n, h.text.chars().take(700).collect::<String>())).collect::<Vec<_>>().join("\n---\n") });
     }
-    if matches!(tool, "system_info" | "list_dir" | "find_files" | "make_dir" | "move_item" | "copy_item" | "trash_item" | "backup" | "open_item") {
+    if matches!(tool, "system_info" | "list_dir" | "find_files" | "make_dir" | "move_item" | "copy_item" | "trash_item" | "backup" | "open_item" | "window_list" | "clipboard_get" | "clipboard_set" | "screenshot" | "type_text" | "key_press" | "mouse_click") {
         return agent_pc_tool(app, db, mcp, level, tool, args).await;
     }
     match tool {
@@ -1235,10 +1242,11 @@ async fn agent_pc_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, level: agent::L
     use agent::Kind;
     let s = |k: &str| args[k].as_str().unwrap_or("").to_string();
     let allowed = computer::dirs(&db::get(&*conn(db)?, "pc_dirs").unwrap_or_default());
-    let always = matches!(tool, "trash_item") || (tool == "open_item" && (computer::is_executable(&s("target")) || s("target").starts_with("http")));
+    // input control and clipboard reading ask at every level, even "autonomous"
+    let always = matches!(tool, "trash_item" | "clipboard_get" | "type_text" | "key_press" | "mouse_click") || (tool == "open_item" && (computer::is_executable(&s("target")) || s("target").starts_with("http")));
     let kind = match tool {
-        "system_info" | "list_dir" | "find_files" => Kind::Read,
-        "trash_item" => Kind::Command,
+        "system_info" | "list_dir" | "find_files" | "window_list" => Kind::Read,
+        "trash_item" | "clipboard_get" | "type_text" | "key_press" | "mouse_click" => Kind::Command,
         "open_item" if always => Kind::Command,
         _ => Kind::Write,
     };
@@ -1259,6 +1267,13 @@ async fn agent_pc_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, level: agent::L
             "copy_item" => computer::copy(&allowed, &s("from"), &s("to")),
             "trash_item" => computer::trash(&allowed, &s("path"), code::now()),
             "backup" => computer::backup(&allowed, &s("path"), &s("zip")),
+            "window_list" => computer::windows(),
+            "clipboard_get" => computer::clipboard_get(),
+            "clipboard_set" => computer::clipboard_set(&s("text")),
+            "screenshot" => computer::screenshot(&allowed, &s("path")),
+            "type_text" => computer::type_text(&s("text")),
+            "key_press" => computer::key_press(&s("keys")),
+            "mouse_click" => computer::mouse_click(args["x"].as_i64().or_else(|| args["x"].as_str().and_then(|v| v.parse().ok())).unwrap_or(-1), args["y"].as_i64().or_else(|| args["y"].as_str().and_then(|v| v.parse().ok())).unwrap_or(-1)),
             _ => computer::open_target(&allowed, &s("target")).map(|t| {
                 open_url(&t);
                 format!("Открыто: {t}")

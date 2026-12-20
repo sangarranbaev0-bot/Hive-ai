@@ -246,6 +246,68 @@ pub fn system_info() -> String {
     )
 }
 
+
+// ---- Desktop: windows, clipboard, screenshot, keyboard, mouse (Windows PowerShell; the text goes through an environment variable, never into the script) ----
+
+fn ps(script: &str, text: &str) -> Result<String, String> {
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ErrorActionPreference='Stop'; {script}"))
+        .env("NEXUS_TEXT", text);
+    let o = crate::hw::quiet(&mut cmd).output().map_err(|e| format!("PowerShell недоступен: {e}"))?;
+    if o.status.success() {
+        Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+    } else {
+        Err(String::from_utf8_lossy(&o.stderr).chars().take(300).collect())
+    }
+}
+
+pub fn windows() -> Result<String, String> {
+    ps("Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.ProcessName + ' | ' + $_.MainWindowTitle }", "")
+}
+pub fn clipboard_get() -> Result<String, String> {
+    ps("Get-Clipboard -Raw", "").map(|t| t.chars().take(4000).collect())
+}
+pub fn clipboard_set(text: &str) -> Result<String, String> {
+    ps("Set-Clipboard -Value $env:NEXUS_TEXT", text)?;
+    Ok(format!("В буфер обмена записано символов: {}", text.chars().count()))
+}
+/// Saves a PNG of the whole primary screen inside an allowed folder; the model cannot see pictures, the file is for the user.
+pub fn screenshot(allowed: &[PathBuf], dest: &str) -> Result<String, String> {
+    let p = within(allowed, dest)?;
+    if p.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() != Some("png") || p.exists() {
+        return Err("Нужен новый файл с расширением .png".into());
+    }
+    ps("Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[Windows.Forms.SystemInformation]::PrimaryMonitorSize; $bmp=New-Object Drawing.Bitmap $b.Width,$b.Height; $g=[Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen(0,0,0,0,$bmp.Size); $bmp.Save($env:NEXUS_TEXT,[Drawing.Imaging.ImageFormat]::Png)", &p.to_string_lossy())?;
+    Ok(format!("Снимок экрана сохранён: {}", p.display()))
+}
+/// Escapes characters that SendKeys treats as commands, so typed text is typed literally.
+pub fn sendkeys_escape(t: &str) -> String {
+    t.chars().map(|c| if "+^%~(){}[]".contains(c) { format!("{{{c}}}") } else if c == '\n' { "{ENTER}".to_string() } else { c.to_string() }).collect()
+}
+pub fn type_text(text: &str) -> Result<String, String> {
+    if text.chars().count() > 2000 {
+        return Err("Слишком длинный текст (максимум 2000 символов)".into());
+    }
+    ps("Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.SendKeys]::SendWait($env:NEXUS_TEXT)", &sendkeys_escape(text))?;
+    Ok("Текст набран в активном окне".into())
+}
+/// `keys` in SendKeys notation, for example `^c` (Ctrl+C) or `{ENTER}`.
+pub fn key_press(keys: &str) -> Result<String, String> {
+    if keys.is_empty() || keys.len() > 100 {
+        return Err("Некорректная комбинация клавиш".into());
+    }
+    ps("Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.SendKeys]::SendWait($env:NEXUS_TEXT)", keys)?;
+    Ok(format!("Нажато: {keys}"))
+}
+pub fn mouse_click(x: i64, y: i64) -> Result<String, String> {
+    if !(0..=10000).contains(&x) || !(0..=10000).contains(&y) {
+        return Err("Координаты вне экрана".into());
+    }
+    ps(&format!("Add-Type -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int x,int y); [DllImport(\"user32.dll\")] public static extern void mouse_event(int f,int dx,int dy,int d,int e);' -Name M -Namespace N; [N.M]::SetCursorPos({x},{y}) | Out-Null; [N.M]::mouse_event(2,0,0,0,0); [N.M]::mouse_event(4,0,0,0,0)"), "")?;
+    Ok(format!("Клик в точке {x},{y}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,5 +378,9 @@ mod tests {
         assert!(open_target(&a, "file:///etc/passwd").is_err() && open_target(&a, "javascript:alert(1)").is_err());
         assert!(open_target(&a, &d.join("none.txt").to_string_lossy()).is_err());
         assert!(system_info().contains("ОЗУ"));
+    }
+    #[test]
+    fn sendkeys_literal() {
+        assert_eq!(sendkeys_escape("a+b (c)\n"), "a{+}b {(}c{)}{ENTER}");
     }
 }
