@@ -2,6 +2,7 @@ import { Fragment, Suspense, lazy, useCallback, useEffect, useRef, useState } fr
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import UpdateButton from "./UpdateButton";
+import { friendly } from "./errors";
 import Providers, { Provider } from "./Providers";
 import Models from "./Models";
 import Markdown from "./Markdown";
@@ -151,6 +152,12 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     };
   }, [loadChats, loadProjects, loadProviders, loadDefaults, loadPersonas]);
 
+  const draftKey = (id: number | null) => "draft_" + (id ?? "new");
+  const setDraft = (v: string) => { setInput(v); try { v ? localStorage.setItem(draftKey(active), v) : localStorage.removeItem(draftKey(active)); } catch { /* storage unavailable */ } };
+  useEffect(() => {
+    try { setInput(localStorage.getItem(draftKey(active)) ?? ""); } catch { /* storage unavailable */ }
+  }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     setStream(null);
     if (active !== null) void loadMsgs(active);
@@ -216,7 +223,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const send = async (again?: string) => {
     const text = (again ?? input).trim();
     if (!text || stream !== null || (!cloud && model !== "ready")) return;
-    if (again === undefined) { setInput(""); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.style.removeProperty("height"); }
+    if (again === undefined) { setDraft(""); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.style.removeProperty("height"); }
     setError(null);
     let id = active;
     if (id === null) {
@@ -248,6 +255,23 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     await invoke("chat_truncate", { chatId: active, msgId: m.id });
     setInput(m.content);
     await loadMsgs(active);
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); document.querySelector<HTMLInputElement>(".search")?.focus(); }
+      else if (mod && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); setActive(null); }
+      else if (e.key === "Escape" && stream !== null) void invoke("chat_stop");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [stream]);
+
+  const onDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    const f = e.dataTransfer.files[0];
+    if (!f) return;
+    if (f.type.startsWith("image/")) pickImage(f); else void attach(f);
   };
   const pickImage = (f?: File) => {
     if (!f) return;
@@ -368,7 +392,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         </div>
       </aside>
       <div className="work">
-      <section className={"main" + (msgs.length === 0 && stream === null ? " empty" : "")}>
+      <section onDragOver={(e) => e.preventDefault()} onDrop={onDrop} className={"main" + (msgs.length === 0 && stream === null ? " empty" : "")}>
         <header>
           {hideSide && <button className="sbtoggle" aria-label="Показать панель" title="Показать панель" onClick={toggleSide}>{I.panel}</button>}
           <select value={o.auto && current === null ? "auto" : current ?? ""} onChange={(e) => void pick(e.target.value)} aria-label="Модель">
@@ -441,7 +465,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           <div ref={bottom} />
         </div>
         {info && <div className="note" onClick={() => setInfo(null)}>{info}</div>}
-        {error && <div className="err">{error}</div>}
+        {error && (() => { const f = friendly(error); return <div className="err">{f.text}{f.raw && <details><summary>Подробности</summary><small>{f.raw}</small></details>}</div>; })()}
         {ctx && (
           <div className="ctx" title="Модели отправляется только то, что помещается в контекст (60% окна; остальное — ответ и инструменты). Размер локального контекста — в настройках.">
             Контекст: ~{ctx[0]} из {Math.floor((ctx[1] * 6) / 10)} токенов{ctx[2] > 0 && ` · ${ctx[2]} старых сообщ. модель уже не видит`}
@@ -460,12 +484,15 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
               rows={1}
               placeholder="Напишите сообщение"
               aria-label="Сообщение"
-              onChange={(e) => { setInput(e.target.value); e.target.style.height = "auto"; e.target.style.height = Math.min(e.target.scrollHeight, 200) + "px"; }}
+              onChange={(e) => { setDraft(e.target.value); e.target.style.height = "auto"; e.target.style.height = Math.min(e.target.scrollHeight, 200) + "px"; }}
               onPaste={(e) => { const f = [...e.clipboardData.files].find((x) => x.type.startsWith("image/")); if (f) { e.preventDefault(); pickImage(f); } }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   void send();
+                } else if (e.key === "ArrowUp" && !input) {
+                  const last = [...msgs].reverse().find((m) => m.role === "user" && m.id > 0);
+                  if (last) { e.preventDefault(); void edit(last); }
                 }
               }}
             />

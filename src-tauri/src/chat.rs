@@ -139,9 +139,20 @@ pub fn add(c: &Connection, chat: i64, role: &str, content: &str, model: Option<&
     .map(|_| ())
 }
 
+/// First line of the message, cut at a word boundary (max 40 chars), without trailing punctuation.
+fn short_title(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let line = line.trim_start_matches(|ch: char| "#>*-_ `".contains(ch));
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= 40 { return line.trim_end_matches(|ch: char| ".,;:!?".contains(ch)).to_string(); }
+    let cut: String = line.chars().take(40).collect();
+    let cut = match cut.rfind(' ') { Some(i) if i > 15 => &cut[..i], _ => &cut[..] };
+    format!("{}…", cut.trim_end_matches(|ch: char| ".,;:!?".contains(ch)))
+}
+
 /// First message names the chat.
 pub fn auto_title(c: &Connection, chat: i64, text: &str) -> R<()> {
-    let title: String = text.trim().chars().take(40).collect();
+    let title = short_title(text);
     c.execute("UPDATE chats SET title = ?1 WHERE id = ?2 AND title = 'Новый чат'", params![title, chat]).map(|_| ())
 }
 
@@ -189,6 +200,14 @@ pub fn set_flag(c: &Connection, id: i64, flag: &str, on: bool) -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_are_short_and_clean() {
+        assert_eq!(short_title("\n\n## Привет!  Как дела?\nвторая строка"), "Привет! Как дела");
+        let t = short_title("Объясни, пожалуйста, подробно как работает поиск по документам в приложении");
+        assert!(t.ends_with('…') && t.chars().count() <= 41 && !t.contains("приложен"), "{t}");
+        assert_eq!(short_title("   "), "");
+    }
 
     #[test]
     fn chat_roundtrip() {
