@@ -116,9 +116,15 @@ export default function Providers({ onClose }: { onClose: () => void }) {
             <div className="card">
               <b>Быстрое подключение</b>
               <small>Вставьте ключ: OpenAI, Anthropic, OpenRouter, Gemini, Groq, DeepSeek, xAI, Mistral или Cerebras. Провайдер, модель и запасные модели подберутся сами. Вставляя ключ, вы разрешаете отправлять ваши чаты этому провайдеру.</small>
+              {off && (
+                <div className="row">
+                  <span>Внешние API сейчас отключены (галочка выше).</span>
+                  <button onClick={() => { setOff(false); void invoke("external_set", { off: false }); }}>Включить внешние API</button>
+                </div>
+              )}
               <div className="row">
                 <input type="password" value={quick} onChange={(e) => setQuick(e.target.value)} placeholder="вставьте API-ключ" autoComplete="off" aria-label="API-ключ" />
-                <button className="primary" disabled={busy || !quick.trim()} onClick={quickAdd}>Подключить</button>
+                <button className="primary" disabled={busy || off || !quick.trim()} onClick={quickAdd}>Подключить</button>
               </div>
             </div>
             {list.map((p) => (

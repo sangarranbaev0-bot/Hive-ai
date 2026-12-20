@@ -82,6 +82,8 @@ export const EN: Record<string, string> = {
  "Вставьте ключ: OpenAI, Anthropic, OpenRouter, Gemini, Groq, DeepSeek, xAI, Mistral или Cerebras. Провайдер, модель и запасные модели подберутся сами. Вставляя ключ, вы разрешаете отправлять ваши чаты этому провайдеру.": "Paste a key: OpenAI, Anthropic, OpenRouter, Gemini, Groq, DeepSeek, xAI, Mistral or Cerebras. The provider, model and backup models are chosen automatically. By pasting a key you allow your chats to be sent to that provider.",
  "вставьте API-ключ": "paste an API key",
  "Подключить": "Connect",
+ "Внешние API сейчас отключены (галочка выше).": "External APIs are turned off (checkbox above).",
+ "Включить внешние API": "Turn external APIs on",
  "Запасные модели (через запятую; включаются, если основная не ответила)": "Backup models (comma-separated; used when the main one does not answer)",
  "Импорт чатов": "Import chats",
  "Настройки": "Settings",
