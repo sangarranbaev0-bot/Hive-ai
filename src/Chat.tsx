@@ -25,6 +25,19 @@ const EFFORT = ["1 · Быстро", "2 · Лёгкий", "3 · Обычный",
 const LENGTH: [string, string][] = [["short", "Кратко"], ["standard", "Обычно"], ["detailed", "Подробно"], ["max", "Максимально"]];
 type Msg = { id: number; role: string; content: string; model: string | null };
 
+const svg = (d: string) => (
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>
+);
+const I = {
+  edit: svg("M12 20h9M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"),
+  search: svg("M11 19a8 8 0 100-16 8 8 0 000 16zM21 21l-4.3-4.3"),
+  plus: svg("M12 5v14M5 12h14"),
+  mic: svg("M12 2a3 3 0 00-3 3v7a3 3 0 006 0V5a3 3 0 00-3-3zM19 11a7 7 0 01-14 0M12 18v4"),
+  up: svg("M12 19V5M5 12l7-7 7 7"),
+  stop: <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>,
+  more: <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>,
+};
+
 export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t: string) => void }) {
   const [chats, setChats] = useState<ChatItem[]>([]);
   const [active, setActive] = useState<number | null>(null);
@@ -283,8 +296,8 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   return (
     <div className="app">
       <aside>
-        <button className="primary" onClick={() => setActive(null)}><span className="ico">✎</span> Новый чат</button>
-        <div className="searchbox"><span className="ico">⌕</span><input className="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск в чатах" aria-label="Поиск по чатам" /></div>
+        <button className="primary" onClick={() => setActive(null)}>{I.edit} Новый чат</button>
+        <div className="searchbox">{I.search}<input className="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск в чатах" aria-label="Поиск по чатам" /></div>
         <nav className="nav">
           <select value={project ?? ""} onChange={(e) => (e.target.value === "__manage" ? setShowProj(true) : void switchProject(e.target.value))} aria-label="Проект">
             <option value="">Без проекта</option>
@@ -348,7 +361,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           </select>
           <span className="grow" />
           <details className="more">
-            <summary aria-label="Параметры чата" title="Параметры чата">⋯</summary>
+            <summary aria-label="Параметры чата" title="Параметры чата">{I.more}</summary>
             <div className="menu">
           <span className="status">
             {cloud
@@ -439,18 +452,18 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
             />
             <div className="tools-row">
               <details className="plus">
-                <summary aria-label="Добавить" title="Добавить файл или изображение">+</summary>
+                <summary aria-label="Добавить" title="Добавить файл или изображение">{I.plus}</summary>
                 <div className="menu">
                   <label>🖼 Изображение<input type="file" accept="image/*" hidden onChange={(e) => { pickImage(e.target.files?.[0]); e.target.value = ""; (e.target.closest("details") as HTMLDetailsElement).open = false; }} /></label>
                   <label>📎 Текстовый файл<input type="file" hidden onChange={(e) => { void attach(e.target.files?.[0]); e.target.value = ""; (e.target.closest("details") as HTMLDetailsElement).open = false; }} /></label>
                 </div>
               </details>
               <span className="grow" />
-              <button className="attach" title={rec ? "Остановить запись" : "Продиктовать сообщение"} aria-label="Микрофон" onClick={() => void mic()}>{rec ? "⏹" : "🎤"}</button>
+              <button className="attach" title={rec ? "Остановить запись" : "Продиктовать сообщение"} aria-label="Микрофон" onClick={() => void mic()}>{rec ? I.stop : I.mic}</button>
               {stream !== null ? (
-                <button className="send" aria-label="Остановить ответ" title="Остановить" onClick={() => invoke("chat_stop")}>■</button>
+                <button className="send" aria-label="Остановить ответ" title="Остановить" onClick={() => invoke("chat_stop")}>{I.stop}</button>
               ) : (
-                <button className="send" aria-label="Отправить" title="Отправить (Enter)" disabled={(!cloud && model !== "ready") || !input.trim()} onClick={() => void send()}>↑</button>
+                <button className="send" aria-label="Отправить" title="Отправить (Enter)" disabled={(!cloud && model !== "ready") || !input.trim()} onClick={() => void send()}>{I.up}</button>
               )}
             </div>
           </div>
