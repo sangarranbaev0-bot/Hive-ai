@@ -104,6 +104,15 @@ const MIGRATIONS: &[&str] = &[
         ram_mb INTEGER,
         error TEXT
      );",
+    "CREATE TABLE code_history (
+        id INTEGER PRIMARY KEY,
+        ts INTEGER NOT NULL,
+        root TEXT NOT NULL,
+        path TEXT NOT NULL,
+        old TEXT,
+        new TEXT,
+        author TEXT NOT NULL
+     );",
 ];
 
 #[derive(Serialize)]

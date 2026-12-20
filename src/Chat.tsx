@@ -9,6 +9,7 @@ import Settings from "./Settings";
 import Mcp from "./Mcp";
 import Plugins, { Plugin } from "./Plugins";
 import Benchmark from "./Benchmark";
+import CodeWorkspace, { Diff } from "./CodeWorkspace";
 
 type ChatItem = { id: number; title: string; provider_id: number | null; effort: number; length: string; auto_model: boolean; persona: number | null; favorite: boolean };
 const EFFORT = ["1 · Быстро", "2 · Лёгкий", "3 · Обычный", "4 · С планом", "5 · Глубокий (план + проверка)"];
@@ -36,6 +37,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const [showMcp, setShowMcp] = useState(false);
   const [showPl, setShowPl] = useState(false);
   const [showBench, setShowBench] = useState(false);
+  const [showCode, setShowCode] = useState(false);
   const [personas, setPersonas] = useState<Plugin[]>([]);
   const [pendingPersona, setPendingPersona] = useState<number | null>(null);
   const [archived, setArchived] = useState(false);
@@ -233,6 +235,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         </div>
         <button onClick={() => setShowSet(true)}>Настройки</button>
         <button onClick={() => setShowModels(true)}>Модели</button>
+        <button onClick={() => setShowCode(true)}>Программирование</button>
         <button onClick={() => setShowBench(true)}>Бенчмарк моделей</button>
         <button onClick={() => setShowMcp(true)}>Инструменты MCP</button>
         <button onClick={() => setShowPl(true)}>Плагины</button>
@@ -321,6 +324,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         </div>
       </section>
       {showSet && <Settings theme={theme} setTheme={setTheme} onClose={() => { setShowSet(false); void loadDefaults(); }} />}
+      {showCode && <CodeWorkspace dark={document.documentElement.dataset.theme === "dark" || (document.documentElement.dataset.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches)} onClose={() => setShowCode(false)} />}
       {showBench && <Benchmark onClose={() => setShowBench(false)} />}
       {showPl && <Plugins onClose={() => { setShowPl(false); void loadPersonas(); }} />}
       {showMcp && <Mcp onClose={() => setShowMcp(false)} onInsert={(t) => setInput((i) => (i ? i + "\n\n" : "") + t)} />}
@@ -330,7 +334,12 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
             <b>Разрешить вызов инструмента?</b>
             <div>Сервер: {ask.server}</div>
             <div>Инструмент: {ask.tool}</div>
-            <pre className="args">{JSON.stringify(ask.args, null, 2)}</pre>
+            {typeof (ask.args as { diff?: unknown }).diff === "string" ? (
+              <>
+                <div>Файл: {(ask.args as { path: string }).path}</div>
+                <Diff text={(ask.args as { diff: string }).diff} />
+              </>
+            ) : <pre className="args">{JSON.stringify(ask.args, null, 2)}</pre>}
             <div className="row">
               <button className="primary" onClick={() => { void invoke("mcp_answer", { id: ask.id, allow: true }); setAsk(null); }}>Разрешить</button>
               <button onClick={() => { void invoke("mcp_answer", { id: ask.id, allow: false }); setAsk(null); }}>Отклонить</button>

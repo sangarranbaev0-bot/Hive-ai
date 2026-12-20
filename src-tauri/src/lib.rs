@@ -1,6 +1,7 @@
 mod benchmark;
 mod chat;
 mod cloud;
+mod code;
 mod db;
 mod hw;
 mod mcp;
@@ -705,6 +706,198 @@ fn usable(c: &rusqlite::Connection, p: &providers::Provider) -> Res<()> {
     Ok(())
 }
 
+// ---- Code Workspace ----
+
+fn code_root(db: &Db) -> Res<PathBuf> {
+    db::get(&*conn(db)?, "code_root").filter(|p| !p.is_empty()).map(PathBuf::from).ok_or_else(|| "Сначала откройте папку проекта".to_string())
+}
+
+/// Opens (remembers) the project folder; returns its full path.
+#[tauri::command]
+fn code_open(db: State<Db>, path: String) -> Res<String> {
+    let p = PathBuf::from(path.trim()).canonicalize().map_err(|_| "Такой папки нет".to_string())?;
+    if !p.is_dir() {
+        return Err("Это не папка".into());
+    }
+    let s = p.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    db::set(&*conn(&db)?, "code_root", &s).map_err(err)?;
+    Ok(s)
+}
+
+#[tauri::command]
+fn code_current(db: State<Db>) -> Option<String> {
+    db::get(&*conn(&db).ok()?, "code_root").filter(|p| !p.is_empty() && std::path::Path::new(p).is_dir())
+}
+
+#[tauri::command]
+fn code_tree(db: State<Db>, rel: String) -> Res<Vec<code::Entry>> {
+    code::tree(&code_root(&db)?, &rel)
+}
+
+#[tauri::command]
+fn code_read(db: State<Db>, rel: String) -> Res<String> {
+    code::read(&code_root(&db)?, &rel)
+}
+
+#[tauri::command]
+fn code_write(db: State<Db>, rel: String, content: String) -> Res<()> {
+    code::write(&*conn(&db)?, &code_root(&db)?, &rel, &content, "вы")
+}
+
+#[tauri::command]
+fn code_search(db: State<Db>, q: String) -> Res<Vec<(String, usize, String)>> {
+    if q.trim().is_empty() {
+        return Ok(vec![]);
+    }
+    code::search(&code_root(&db)?, q.trim())
+}
+
+#[tauri::command]
+fn code_changes(db: State<Db>) -> Res<Vec<code::Change>> {
+    code::changes(&*conn(&db)?, &code_root(&db)?).map_err(err)
+}
+
+#[tauri::command]
+fn code_change_diff(db: State<Db>, id: i64) -> Res<String> {
+    code::change_diff(&*conn(&db)?, id).map_err(err)
+}
+
+#[tauri::command]
+fn code_restore(db: State<Db>, id: i64) -> Res<()> {
+    code::restore(&*conn(&db)?, id)
+}
+
+#[tauri::command]
+async fn code_git(db: State<'_, Db>, op: String, msg: Option<String>) -> Res<String> {
+    code::git(&code_root(&db)?, &op, msg.as_deref().unwrap_or("")).await
+}
+
+/// The terminal. Runs only what the user typed, in the project folder.
+#[tauri::command]
+async fn code_shell(db: State<'_, Db>, line: String) -> Res<String> {
+    code::shell(&code_root(&db)?, &line).await
+}
+
+static CODE_STOP: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+fn code_agent_stop() {
+    CODE_STOP.store(true, SeqCst);
+}
+
+fn code_tools() -> Vec<(String, Value)> {
+    let t = |name: &str, d: &str, params: &[&str]| {
+        let props: serde_json::Map<String, Value> = params.iter().map(|p| (p.to_string(), json!({}))).collect();
+        ("code".to_string(), json!({ "name": name, "description": d, "inputSchema": { "type": "object", "properties": props } }))
+    };
+    vec![
+        t("list_files", "Список файлов и папок (path: папка относительно корня, пусто = корень)", &["path"]),
+        t("read_file", "Прочитать файл", &["path"]),
+        t("write_file", "Создать или полностью заменить файл (пользователь увидит diff и подтвердит)", &["path", "content"]),
+        t("search", "Найти текст по всем файлам проекта", &["query"]),
+        t("run_command", "Выполнить команду в корне проекта, например тесты (пользователь подтвердит)", &["command"]),
+    ]
+}
+
+/// One tool call of the Coding Agent. Writes and commands need the user's approval; the diff is shown first.
+async fn code_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: &std::path::Path, tool: &str, args: &Value) -> Result<String, String> {
+    let s = |k: &str| args[k].as_str().unwrap_or("").to_string();
+    match tool {
+        "list_files" => Ok(code::tree(root, &s("path"))?.iter().map(|e| format!("{}{}", e.name, if e.dir { "/" } else { "" })).collect::<Vec<_>>().join("\n")),
+        "read_file" => code::read(root, &s("path")).map(|t| t.chars().take(12_000).collect()),
+        "search" => Ok(code::search(root, &s("query"))?.iter().take(40).map(|(f, n, t)| format!("{f}:{n}: {t}")).collect::<Vec<_>>().join("\n")),
+        "write_file" => {
+            let (path, content) = (s("path"), s("content"));
+            let old = code::read(root, &path).unwrap_or_default();
+            let d = code::diff(&old, &content);
+            if d.is_empty() {
+                return Ok("Файл уже содержит этот текст".into());
+            }
+            if !mcp.ask(app, "Coding Agent", "Изменить файл", &json!({ "path": path, "diff": d })).await {
+                return Err("Изменение отклонено пользователем".into());
+            }
+            code::write(&*conn(db)?, root, &path, &content, "агент")?;
+            Ok(format!("Файл {path} записан"))
+        }
+        "run_command" => {
+            let cmd = s("command");
+            if !mcp.ask(app, "Coding Agent", "Выполнить команду", &json!({ "command": cmd })).await {
+                return Err("Команда отклонена пользователем".into());
+            }
+            code::shell(root, &cmd).await
+        }
+        _ => Err(format!("Нет инструмента {tool}")),
+    }
+}
+
+/// The Coding Agent: studies the project, plans, edits files, runs tests and reports, with the model's text tool protocol.
+/// At most 15 steps. Progress goes to the UI as `code-agent` events.
+#[tauri::command]
+async fn code_agent(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>, mcp: State<'_, mcp::Mcp>, task: String, provider_id: Option<i64>) -> Res<()> {
+    CODE_STOP.store(false, SeqCst);
+    let root = code_root(&db)?;
+    let say = |kind: &str, text: &str| {
+        let _ = app.emit("code-agent", json!({ "kind": kind, "text": text }));
+    };
+    let (backend, cloud_p) = match provider_id {
+        Some(id) => {
+            let c = conn(&db)?;
+            let p = providers::get(&c, id).map_err(err)?;
+            usable(&c, &p)?;
+            (cloud::Backend::Cloud(p.clone(), secrets::get(p.id)), Some(p))
+        }
+        None => {
+            if !srv.alive() {
+                return Err("Модель не запущена".into());
+            }
+            (cloud::Backend::Local(srv.port.load(SeqCst)), None)
+        }
+    };
+    let budget = ctx_size(&*conn(&db)?, cloud_p.is_some()) * 6 / 10;
+    let tools = code_tools();
+    let system = format!(
+        "Ты Coding Agent. Работаешь в папке проекта пользователя, пути указывай относительно её корня. Порядок: изучи проект (list_files, read_file), коротко напиши план, вноси изменения через write_file (пиши файл целиком), запусти тесты через run_command, при ошибках исправь и повтори. Не выдумывай содержимое файлов: сначала прочитай. Когда закончишь, дай короткий отчёт без вызова инструментов.\n\n{}",
+        mcp::tool_prompt(&tools)
+    );
+    let o = cloud::Opts { system: Some(system), max_tokens: Some(3000), temperature: 0.2 };
+    let mut history = vec![json!({ "role": "user", "content": task })];
+    for step in 0..15 {
+        if CODE_STOP.load(SeqCst) {
+            say("done", "Остановлено");
+            return Ok(());
+        }
+        // the oldest steps drop out when the context is full (the task itself stays)
+        while history.len() > 2 && history.iter().map(|m| providers::est_tokens(m["content"].as_str().unwrap_or(""))).sum::<i64>() > budget {
+            history.remove(1);
+        }
+        say("status", &format!("Шаг {} из 15…", step + 1));
+        let (out, fail) = backend.stream(&history, &o, &CODE_STOP, |_| {}).await;
+        if let (Some(p), true) = (&cloud_p, !out.is_empty()) {
+            let tin: i64 = history.iter().map(|m| providers::est_tokens(m["content"].as_str().unwrap_or(""))).sum();
+            let _ = providers::add_usage(&*conn(&db)?, p, tin, providers::est_tokens(&out));
+        }
+        if let Some(e) = fail {
+            say("error", &e);
+            return Err(e);
+        }
+        say("say", &out);
+        let Some((_, tool, args)) = mcp::parse_tool_call(&out) else {
+            say("done", "Готово");
+            return Ok(());
+        };
+        say("tool", &format!("{tool} {}", args.to_string().chars().take(200).collect::<String>()));
+        let result = match code_tool(&app, &db, &mcp, &root, &tool, &args).await {
+            Ok(r) => r,
+            Err(e) => format!("Ошибка: {e}"),
+        };
+        say("result", &result.chars().take(1500).collect::<String>());
+        history.push(json!({ "role": "assistant", "content": out }));
+        history.push(json!({ "role": "user", "content": format!("Результат {tool}:\n{}", result.chars().take(6000).collect::<String>()) }));
+    }
+    say("done", "Достигнут предел в 15 шагов");
+    Ok(())
+}
+
 static BENCH_STOP: AtomicBool = AtomicBool::new(false);
 
 #[derive(serde::Serialize)]
@@ -1041,7 +1234,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, code_agent, code_agent_stop, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())
