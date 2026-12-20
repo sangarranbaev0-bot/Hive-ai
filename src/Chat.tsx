@@ -9,8 +9,10 @@ import Settings from "./Settings";
 import Mcp from "./Mcp";
 import Plugins, { Plugin } from "./Plugins";
 import Benchmark from "./Benchmark";
-import Agent from "./Agent";
-import CodeWorkspace, { Diff } from "./CodeWorkspace";
+import Agent, { AgentPanel } from "./Agent";
+import Projects from "./Projects";
+import Preview from "./Preview";
+import CodeWorkspace, { Diff, Term } from "./CodeWorkspace";
 
 type ChatItem = { id: number; title: string; provider_id: number | null; effort: number; length: string; auto_model: boolean; persona: number | null; favorite: boolean };
 const EFFORT = ["1 · Быстро", "2 · Лёгкий", "3 · Обычный", "4 · С планом", "5 · Глубокий (план + проверка)"];
@@ -40,6 +42,11 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const [showBench, setShowBench] = useState(false);
   const [showCode, setShowCode] = useState(false);
   const [showAgent, setShowAgent] = useState(false);
+  const [showProj, setShowProj] = useState(false);
+  const [projects, setProjects] = useState<{ id: number; name: string }[]>([]);
+  const [project, setProject] = useState<number | null>(null);
+  const [split, setSplit] = useState<"none" | "code" | "terminal" | "agent" | "preview">("none");
+  const [paneW, setPaneW] = useState(560);
   const [personas, setPersonas] = useState<Plugin[]>([]);
   const [pendingPersona, setPendingPersona] = useState<number | null>(null);
   const [archived, setArchived] = useState(false);
@@ -49,6 +56,24 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const bottom = useRef<HTMLDivElement>(null);
   activeRef.current = active;
 
+  const loadProjects = useCallback(async () => {
+    setProjects(await invoke<{ id: number; name: string }[]>("project_list"));
+    setProject(await invoke<number | null>("project_active"));
+  }, []);
+  const switchProject = async (v: string) => {
+    await invoke("project_open", { id: v === "" ? null : Number(v) });
+    setActive(null);
+    await loadProjects();
+    await loadChats();
+  };
+  // the divider between chat and the side panel: drag to resize
+  const drag = (e: React.PointerEvent) => {
+    const x0 = e.clientX, w0 = paneW;
+    const move = (m: PointerEvent) => setPaneW(Math.min(Math.max(w0 + (x0 - m.clientX), 280), window.innerWidth - 600));
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
   const loadProviders = useCallback(() => invoke<Provider[]>("provider_list").then(setProviders), []);
   const loadChats = useCallback(() => invoke<ChatItem[]>("chat_search", { q: query, archived }).then(setChats), [query, archived]);
   const loadPersonas = useCallback(() => invoke<Plugin[]>("plugin_list").then((l) => setPersonas(l.filter((p) => p.kind === "gpt" && p.enabled))), []);
@@ -60,6 +85,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
 
   useEffect(() => {
     void loadChats();
+    void loadProjects();
     void loadProviders();
     void loadDefaults();
     void loadPersonas();
@@ -82,7 +108,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
       void st.then((f) => f());
       void ap.then((f) => f());
     };
-  }, [loadChats, loadProviders, loadDefaults, loadPersonas]);
+  }, [loadChats, loadProjects, loadProviders, loadDefaults, loadPersonas]);
 
   useEffect(() => {
     setStream(null);
@@ -209,6 +235,11 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   return (
     <div className="app">
       <aside>
+        <select value={project ?? ""} onChange={(e) => (e.target.value === "__manage" ? setShowProj(true) : void switchProject(e.target.value))} aria-label="Проект">
+          <option value="">Без проекта</option>
+          {projects.map((p) => <option key={p.id} value={p.id}>Проект: {p.name}</option>)}
+          <option value="__manage">Управление проектами…</option>
+        </select>
         <button className="primary" onClick={() => setActive(null)}>+ Новый чат</button>
         <input className="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск по чатам" aria-label="Поиск по чатам" />
         <button onClick={() => setArchived(!archived)}>{archived ? "← Обычные чаты" : "Архив"}</button>
@@ -245,6 +276,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         <button onClick={() => setShowProv(true)}>Провайдеры API</button>
         <UpdateButton />
       </aside>
+      <div className="work">
       <section className="main">
         <header>
           <select value={o.auto && current === null ? "auto" : current ?? ""} onChange={(e) => void pick(e.target.value)} aria-label="Модель">
@@ -274,6 +306,13 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
               {personas.map((p) => <option key={p.id} value={p.id}>Роль: {p.name}</option>)}
             </select>
           )}
+          <select value={split} onChange={(e) => setSplit(e.target.value as typeof split)} aria-label="Разделить экран" title="Разделить экран: чат рядом с кодом, терминалом, агентом или сайтом">
+            <option value="none">Только чат</option>
+            <option value="code">Чат + код</option>
+            <option value="terminal">Чат + терминал</option>
+            <option value="agent">Чат + агент и журнал</option>
+            <option value="preview">Чат + предпросмотр сайта</option>
+          </select>
           {active !== null && <button onClick={() => void exportChat()}>Экспорт</button>}
           <span>
             {cloud
@@ -326,6 +365,19 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           )}
         </div>
       </section>
+      {split !== "none" && (
+        <>
+          <div className="divider" onPointerDown={drag} role="separator" aria-orientation="vertical" title="Потяните, чтобы изменить размер" />
+          <div className="pane" style={{ width: paneW }}>
+            {split === "code" && <CodeWorkspace inline dark={document.documentElement.dataset.theme === "dark"} />}
+            {split === "terminal" && <Term />}
+            {split === "agent" && <AgentPanel />}
+            {split === "preview" && <Preview />}
+          </div>
+        </>
+      )}
+      </div>
+      {showProj && <Projects onClose={() => { setShowProj(false); void loadProjects(); void loadChats(); }} />}
       {showSet && <Settings theme={theme} setTheme={setTheme} onClose={() => { setShowSet(false); void loadDefaults(); }} />}
       {showAgent && <Agent onClose={() => setShowAgent(false)} />}
       {showCode && <CodeWorkspace dark={document.documentElement.dataset.theme === "dark" || (document.documentElement.dataset.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches)} onClose={() => setShowCode(false)} />}

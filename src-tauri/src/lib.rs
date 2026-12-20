@@ -8,6 +8,7 @@ mod hw;
 mod mcp;
 mod models;
 mod plugins;
+mod projects;
 mod providers;
 mod runtime;
 mod secrets;
@@ -781,6 +782,64 @@ async fn code_shell(db: State<'_, Db>, line: String) -> Res<String> {
     code::shell(&code_root(&db)?, &line).await
 }
 
+// ---- Projects ----
+
+#[tauri::command]
+fn project_list(db: State<Db>) -> Res<Vec<projects::Project>> {
+    projects::list(&*conn(&db)?).map_err(err)
+}
+
+#[tauri::command]
+fn project_active(db: State<Db>) -> Option<i64> {
+    chat::active_project(&*conn(&db).ok()?)
+}
+
+#[tauri::command]
+fn project_save(db: State<Db>, id: Option<i64>, name: String, description: String, root: String, memory: String) -> Res<i64> {
+    projects::save(&*conn(&db)?, id, &name, &description, &root, &memory)
+}
+
+#[tauri::command]
+fn project_delete(db: State<Db>, id: i64) -> Res<()> {
+    projects::delete(&*conn(&db)?, id).map_err(err)
+}
+
+/// Opens a project (None = leave projects). Only its chats are shown afterwards.
+#[tauri::command]
+fn project_open(db: State<Db>, id: Option<i64>) -> Res<()> {
+    projects::activate(&*conn(&db)?, id)
+}
+
+#[tauri::command]
+fn project_tasks(db: State<Db>, id: i64) -> Res<Vec<projects::Task>> {
+    projects::tasks(&*conn(&db)?, id).map_err(err)
+}
+
+#[tauri::command]
+fn project_task_add(db: State<Db>, id: i64, text: String) -> Res<()> {
+    projects::add_task(&*conn(&db)?, id, &text)
+}
+
+#[tauri::command]
+fn project_task_set(db: State<Db>, id: i64, done: bool) -> Res<()> {
+    projects::set_task(&*conn(&db)?, id, done).map_err(err)
+}
+
+#[tauri::command]
+fn project_task_delete(db: State<Db>, id: i64) -> Res<()> {
+    projects::delete_task(&*conn(&db)?, id).map_err(err)
+}
+
+/// Agent runs that worked in this project's folder, with how many file changes each made.
+#[tauri::command]
+fn project_runs(db: State<Db>, id: i64) -> Res<Vec<(i64, i64, String, String)>> {
+    let c = conn(&db)?;
+    let p = projects::get(&c, id).map_err(err)?;
+    let mut s = c.prepare("SELECT id, ts, task, autonomy FROM agent_runs WHERE root = ?1 ORDER BY id DESC LIMIT 30").map_err(err)?;
+    let v = s.query_map([p.root], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    Ok(v)
+}
+
 // ---- Autonomous agent ----
 
 struct AgentCtl {
@@ -1004,6 +1063,13 @@ async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::
     if !skills.is_empty() {
         system.push_str("\n\n");
         system.push_str(&plugins::skill_prompt(&skills));
+    }
+    if let Some(ctx) = {
+        let c = conn(db)?;
+        chat::active_project(&c).map(|p| projects::context(&c, p)).filter(|t| !t.is_empty())
+    } {
+        system.push_str("\n\n");
+        system.push_str(&ctx);
     }
     let mut history = vec![json!({ "role": "user", "content": task })];
     let mut step = 0;
@@ -1347,7 +1413,11 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
         chat::persona_of(&c, chat_id).map_err(err)?.and_then(|id| plugins::get(&c, id).ok()).filter(|p| p.kind == "gpt" && p.enabled).map(|p| p.body)
     };
     let (tools, skills) = collect_tools(&db, &mcp, &status).await?;
-    let mut parts: Vec<String> = persona.into_iter().collect();
+    let project_ctx = {
+        let c = conn(&db)?;
+        chat::project_of(&c, chat_id).map_err(err)?.map(|p| projects::context(&c, p)).filter(|t| !t.is_empty())
+    };
+    let mut parts: Vec<String> = persona.into_iter().chain(project_ctx).collect();
     parts.extend(len_sys.map(str::to_string));
     if !skills.is_empty() {
         parts.push(plugins::skill_prompt(&skills));
@@ -1441,7 +1511,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())

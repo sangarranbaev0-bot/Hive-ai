@@ -128,6 +128,21 @@ const MIGRATIONS: &[&str] = &[
         kind TEXT NOT NULL,
         text TEXT NOT NULL
      );",
+    "CREATE TABLE projects (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        root TEXT NOT NULL DEFAULT '',
+        memory TEXT NOT NULL DEFAULT '',
+        created INTEGER NOT NULL
+     );
+     CREATE TABLE project_tasks (
+        id INTEGER PRIMARY KEY,
+        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        done INTEGER NOT NULL DEFAULT 0
+     );
+     ALTER TABLE chats ADD COLUMN project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL;",
 ];
 
 #[derive(Serialize)]

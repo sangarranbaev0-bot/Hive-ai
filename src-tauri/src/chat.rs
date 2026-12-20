@@ -24,10 +24,15 @@ pub struct Msg {
 type R<T> = rusqlite::Result<T>;
 
 /// New chat with the user's default effort and answer length.
+/// The project whose chats are shown now; chats of different projects are never mixed.
+pub fn active_project(c: &Connection) -> Option<i64> {
+    crate::db::get(c, "active_project").and_then(|v| v.parse().ok())
+}
+
 pub fn create(c: &Connection) -> R<i64> {
     let effort = crate::db::get(c, "default_effort").and_then(|v| v.parse::<i64>().ok()).unwrap_or(3).clamp(1, 5);
     let length = crate::db::get(c, "default_length").unwrap_or_else(|| "standard".into());
-    c.execute("INSERT INTO chats(title, effort, length) VALUES ('Новый чат', ?1, ?2)", params![effort, length])?;
+    c.execute("INSERT INTO chats(title, effort, length, project_id) VALUES ('Новый чат', ?1, ?2, ?3)", params![effort, length, active_project(c)])?;
     Ok(c.last_insert_rowid())
 }
 
@@ -41,16 +46,20 @@ const CHAT_COLS: &str = "id, title, provider_id, effort, length, auto_model, per
 pub fn search(c: &Connection, q: &str, archived: bool) -> R<Vec<Chat>> {
     let like = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
     let mut s = c.prepare(&format!(
-        "SELECT {CHAT_COLS} FROM chats WHERE archived = {} AND (title LIKE ?1 ESCAPE '\\'
+        "SELECT {CHAT_COLS} FROM chats WHERE archived = {} AND project_id IS ?2 AND (title LIKE ?1 ESCAPE '\\'
          OR id IN (SELECT chat_id FROM messages WHERE content LIKE ?1 ESCAPE '\\')) ORDER BY favorite DESC, id DESC",
         archived as i32
     ))?;
-    let rows = s.query_map([like], chat_row)?;
+    let rows = s.query_map(params![like, active_project(c)], chat_row)?;
     rows.collect()
 }
 
 pub fn set_persona(c: &Connection, id: i64, persona: Option<i64>) -> R<()> {
     c.execute("UPDATE chats SET persona = ?1 WHERE id = ?2", params![persona, id]).map(|_| ())
+}
+
+pub fn project_of(c: &Connection, id: i64) -> R<Option<i64>> {
+    c.query_row("SELECT project_id FROM chats WHERE id = ?1", [id], |r| r.get(0))
 }
 
 pub fn persona_of(c: &Connection, id: i64) -> R<Option<i64>> {
@@ -77,8 +86,8 @@ pub fn export_md(c: &Connection, id: i64) -> R<(String, String)> {
 }
 
 pub fn list(c: &Connection, archived: bool) -> R<Vec<Chat>> {
-    let mut s = c.prepare(&format!("SELECT {CHAT_COLS} FROM chats WHERE archived = {} ORDER BY favorite DESC, id DESC", archived as i32))?;
-    let rows = s.query_map([], chat_row)?;
+    let mut s = c.prepare(&format!("SELECT {CHAT_COLS} FROM chats WHERE archived = {} AND project_id IS ?1 ORDER BY favorite DESC, id DESC", archived as i32))?;
+    let rows = s.query_map([active_project(c)], chat_row)?;
     rows.collect()
 }
 
@@ -233,5 +242,21 @@ mod tests {
         assert_eq!(list(&c, false).unwrap()[0].id, id, "favorites first");
         set_flag(&c, other, "archived", true).unwrap();
         assert_eq!((list(&c, false).unwrap().len(), list(&c, true).unwrap().len()), (1, 1));
+    }
+
+    #[test]
+    fn chats_are_separated_by_project() {
+        let dir = std::env::temp_dir().join(format!("nexus-chatproj-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = crate::db::open(&dir.join("t.db")).unwrap();
+        c.execute("INSERT INTO projects(id, name, created) VALUES (1, 'A', 0)", []).unwrap();
+        let free = create(&c).unwrap();
+        crate::db::set(&c, "active_project", "1").unwrap();
+        let in_a = create(&c).unwrap();
+        assert_eq!(project_of(&c, in_a).unwrap(), Some(1));
+        assert_eq!(list(&c, false).unwrap().iter().map(|x| x.id).collect::<Vec<_>>(), vec![in_a]);
+        assert!(search(&c, "Новый", false).unwrap().iter().all(|x| x.id == in_a));
+        crate::db::set(&c, "active_project", "").unwrap();
+        assert_eq!(list(&c, false).unwrap().iter().map(|x| x.id).collect::<Vec<_>>(), vec![free]);
     }
 }

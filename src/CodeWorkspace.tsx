@@ -63,7 +63,7 @@ function Node({ path, depth, open }: { path: string; depth: number; open: (p: st
   );
 }
 
-export default function CodeWorkspace({ dark, onClose }: { dark: boolean; onClose: () => void }) {
+export default function CodeWorkspace({ dark, onClose, inline }: { dark: boolean; onClose?: () => void; inline?: boolean }) {
   const [root, setRoot] = useState<string | null>(null);
   const [pathInput, setPathInput] = useState("");
   const [file, setFile] = useState<string | null>(null);
@@ -132,14 +132,13 @@ export default function CodeWorkspace({ dark, onClose }: { dark: boolean; onClos
     }).catch(() => undefined);
   };
 
-  return (
-    <div className="modal" onClick={undefined}>
-      <div className="dialog code">
+  const body = (
+    <>
         <div className="row">
           <b>Программирование</b>
           <input className="grow" value={pathInput} onChange={(e) => setPathInput(e.target.value)} placeholder="Путь к папке проекта, например C:\Проекты\сайт" onKeyDown={(e) => e.key === "Enter" && void openRoot()} />
           <button onClick={() => void openRoot()}>Открыть папку</button>
-          <button onClick={() => { if (!dirty || window.confirm("Закрыть без сохранения изменений?")) onClose(); }}>Закрыть</button>
+          {onClose && <button onClick={() => { if (!dirty || window.confirm("Закрыть без сохранения изменений?")) onClose(); }}>Закрыть</button>}
         </div>
         {err && <div className="err" onClick={() => setErr(null)}>{err}</div>}
         {!root ? <small>Откройте папку проекта. Всё, что делают редактор, терминал и агент, происходит только внутри неё.</small> : (
@@ -163,12 +162,12 @@ export default function CodeWorkspace({ dark, onClose }: { dark: boolean; onClos
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </>
   );
+  return inline ? <div className="dialog code inline">{body}</div> : <div className="modal"><div className="dialog code">{body}</div></div>;
 }
 
-function Term() {
+export function Term() {
   const [line, setLine] = useState("");
   const [log, setLog] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
