@@ -598,7 +598,8 @@ fn call_from(body: &str) -> Option<(String, String, Value)> {
     let v: Value = serde_json::from_str(body.trim()).ok()?;
     let tool = v["tool"].as_str()?;
     let (server, tool) = match v["server"].as_str() {
-        Some(s) => (s, tool),
+        // small models write "server":"blender","tool":"blender/execute_code"
+        Some(s) => (s, tool.strip_prefix(&format!("{s}/")).unwrap_or(tool)),
         None => tool.split_once('/')?,
     };
     let args = ["args", "arguments", "parameters"].iter().map(|k| &v[*k]).find(|a| a.is_object()).cloned().unwrap_or_else(|| json!({}));
@@ -644,6 +645,12 @@ for line in sys.stdin:
 
     fn server(transport: &str) -> Server {
         Server { id: 1, name: "t".into(), transport: transport.into(), command: String::new(), args: vec![], env: HashMap::new(), url: String::new(), enabled: true, approve: "ask".into(), signed_in: false }
+    }
+
+    #[test]
+    fn tool_name_with_the_server_prefix_is_accepted() {
+        let r = parse_tool_call("```tool\n{\"server\":\"blender\",\"tool\":\"blender/run\",\"args\":{\"a\":1}}\n```").unwrap();
+        assert_eq!((r.0.as_str(), r.1.as_str(), r.2["a"].as_i64()), ("blender", "run", Some(1)));
     }
 
     #[tokio::test]

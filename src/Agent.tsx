@@ -97,7 +97,13 @@ export function AgentPanel({ onChanged }: { onChanged?: () => void }) {
     setPlan([]);
     setViewRun(null);
     setMsg(null);
-    await invoke("agent_run", { task: asGame ? `Создай игру: ${text}` : text, autonomy: asGame ? "autonomous" : level, providerId: (pid ?? prov) ? Number(pid ?? prov) : null, effort: asGame ? Math.max(effort, 4) : effort, mode: asGame ? "game" : null }).catch((e) => setLog((o) => [...o, { kind: "error", text: String(e) }]));
+    let already = false;
+    await invoke("agent_run", { task: asGame ? `Создай игру: ${text}` : text, autonomy: asGame ? "autonomous" : level, providerId: (pid ?? prov) ? Number(pid ?? prov) : null, effort: asGame ? Math.max(effort, 4) : effort, mode: asGame ? "game" : null }).catch((e) => {
+      // a run that is already going keeps its STOP button
+      already = String(e).includes("уже работает");
+      setLog((o) => [...o, { kind: "error", text: String(e) }]);
+    });
+    if (already) return;
     setBusy(false);
     setPaused(false);
     await loadRuns();

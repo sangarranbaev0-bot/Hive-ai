@@ -113,7 +113,8 @@ impl Backend {
         let anthropic = matches!(self, Backend::Cloud(p, _) if p.kind == "anthropic");
         let sent = match self {
             Backend::Local(port) => {
-                let mut body = json!({ "messages": with_system(history, &o.system), "stream": true, "temperature": o.temperature });
+                // repeat_penalty: small local models fall into endless loops ("Mask.001, Mask.002, ...") without it
+                let mut body = json!({ "messages": with_system(history, &o.system), "stream": true, "temperature": o.temperature, "repeat_penalty": 1.15 });
                 if let Some(m) = o.max_tokens {
                     body["max_tokens"] = json!(m);
                 }
