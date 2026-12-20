@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 type Doc = { id: number; path: string; name: string; chunks: number; indexed: number; error: string | null };
 type Hit = { doc_id: number; name: string; path: string; n: number; text: string };
@@ -13,12 +14,27 @@ export function DocsPanel({ inline }: { inline?: boolean }) {
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [rag, setRag] = useState(false);
+  type Sem = { enabled: boolean; model: boolean; chunks: number; embedded: number };
+  const [sem, setSem] = useState<Sem | null>(null);
+  const [semErr, setSemErr] = useState("");
+  const [semBusy, setSemBusy] = useState(false);
 
   const load = useCallback(async () => {
     setDocs(await invoke<Doc[]>("doc_list"));
     setRag((await invoke<string>("setting_get", { key: "rag_in_chat" })) === "1");
+    setSem(await invoke<Sem>("semantic_state").catch(() => null));
   }, []);
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const un = listen<{ error?: string }>("embed-progress", (e) => { if (e.payload.error) setSemErr(e.payload.error); void load(); });
+    return () => { void un.then((f) => f()); };
+  }, [load]);
+  const toggleSem = async (on: boolean) => {
+    setSemErr(""); setSemBusy(true);
+    try { await invoke("semantic_enable", { on }); } catch (e) { setSemErr(String(e)); }
+    setSemBusy(false);
+    await load();
+  };
 
   const run = async (f: () => Promise<string>) => {
     setBusy(true);
@@ -63,6 +79,14 @@ export function DocsPanel({ inline }: { inline?: boolean }) {
         <input type="checkbox" checked={rag} onChange={(e) => void invoke("setting_set", { key: "rag_in_chat", value: e.target.checked ? "1" : "0" }).then(load)} />
         Подставлять найденные фрагменты в ответы чата и указывать источники
       </label>
+      {sem && (
+        <label className="check">
+          <input type="checkbox" disabled={semBusy} checked={sem.enabled} onChange={(e) => void toggleSem(e.target.checked)} />
+          Смысловой поиск (находит по смыслу, а не только по словам){sem.model ? "" : "; скачает модель 132 МБ"}
+          {sem.enabled && sem.chunks > 0 && ` — готово ${sem.embedded} из ${sem.chunks} фрагментов`}
+        </label>
+      )}
+      {semErr && <div className="note err" onClick={() => setSemErr("")}>{semErr}</div>}
       <div className="row">
         <input className="grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Найти в документах" onKeyDown={(e) => e.key === "Enter" && void search()} />
         <button onClick={() => void search()}>Найти</button>

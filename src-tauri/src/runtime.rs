@@ -251,8 +251,15 @@ impl Server {
     }
 
     pub async fn start(&self, exe: &Path, model: &Path, ngl: u32, ctx: u32, threads: u32) -> Result<u16, String> {
+        self.start_with(exe, model, ngl, ctx, threads, &[]).await
+    }
+
+    /// `extra` non-empty = a helper server (embeddings): it must not kill the chat server as an "orphan".
+    pub async fn start_with(&self, exe: &Path, model: &Path, ngl: u32, ctx: u32, threads: u32, extra: &[&str]) -> Result<u16, String> {
         self.stop();
-        Self::kill_orphans(exe);
+        if extra.is_empty() {
+            Self::kill_orphans(exe);
+        }
         let port = std::net::TcpListener::bind("127.0.0.1:0").map_err(err)?.local_addr().map_err(err)?.port();
         let mut args: Vec<String> = vec![
             "-m".into(), model.to_string_lossy().into_owned(),
@@ -264,8 +271,9 @@ impl Server {
         if threads > 0 {
             args.extend(["-t".into(), threads.to_string()]);
         }
+        args.extend(extra.iter().map(|s| s.to_string()));
         // The server's own messages go to a file, so a crash can be explained (it is overwritten at every start).
-        let log_path = exe.parent().unwrap().join("llama-server.log");
+        let log_path = exe.parent().unwrap().join(if extra.is_empty() { "llama-server.log" } else { "llama-embed.log" });
         let log = std::fs::File::create(&log_path).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
         let child = quiet(
             Command::new(exe)

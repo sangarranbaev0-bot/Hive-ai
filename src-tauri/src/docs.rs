@@ -237,7 +237,7 @@ pub struct Doc {
 }
 
 fn put_chunks(c: &Connection, id: i64, text: &str) -> Result<i64, String> {
-    c.execute("DELETE FROM chunks WHERE doc_id = ?1", [id]).map_err(|e| e.to_string())?;
+    drop_chunks(c, id).map_err(|e| e.to_string())?;
     let ch = chunk(text);
     for (n, t) in ch.iter().enumerate() {
         c.execute("INSERT INTO chunks(text, doc_id, n) VALUES (?1, ?2, ?3)", params![t, id, n as i64 + 1]).map_err(|e| e.to_string())?;
@@ -262,7 +262,7 @@ pub fn index_file(c: &Connection, path: &Path, project: Option<i64>) -> Result<D
     let (n, err) = match &text {
         Ok(t) => (put_chunks(c, id, t)?, None),
         Err(e) => {
-            c.execute("DELETE FROM chunks WHERE doc_id = ?1", [id]).map_err(|e| e.to_string())?;
+            drop_chunks(c, id).map_err(|e| e.to_string())?;
             (0, Some(e.clone()))
         }
     };
@@ -312,8 +312,13 @@ pub fn list(c: &Connection, project: Option<i64>) -> rusqlite::Result<Vec<Doc>> 
     v
 }
 
+fn drop_chunks(c: &Connection, id: i64) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM chunk_vec WHERE cid IN (SELECT rowid FROM chunks WHERE doc_id = ?1)", [id])?;
+    c.execute("DELETE FROM chunks WHERE doc_id = ?1", [id]).map(|_| ())
+}
+
 pub fn remove(c: &Connection, id: i64) -> rusqlite::Result<()> {
-    c.execute("DELETE FROM chunks WHERE doc_id = ?1", [id])?;
+    drop_chunks(c, id)?;
     c.execute("DELETE FROM docs WHERE id = ?1", [id]).map(|_| ())
 }
 

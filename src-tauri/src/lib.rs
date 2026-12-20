@@ -6,6 +6,7 @@ mod code;
 mod computer;
 mod db;
 mod docs;
+mod embed;
 mod hw;
 mod mcp;
 mod memory;
@@ -937,16 +938,24 @@ fn active(db: &Db) -> Option<i64> {
 
 /// Adds a file or a whole folder to the document index of the open project (or of "no project").
 #[tauri::command]
-async fn doc_add(db: State<'_, Db>, path: String) -> Res<(usize, Vec<String>)> {
+async fn doc_add(app: AppHandle, db: State<'_, Db>, path: String) -> Res<(usize, Vec<String>)> {
     let p = active(&db);
     let c = db.path.clone();
     // reading and parsing can take a while: a separate connection, so the app stays responsive
-    tokio::task::spawn_blocking(move || {
+    let r = tokio::task::spawn_blocking(move || {
         let conn = db::open(std::path::Path::new(&c)).map_err(err)?;
         docs::index_path(&conn, std::path::Path::new(path.trim().trim_matches('"')), p)
     })
     .await
-    .map_err(err)?
+    .map_err(err)?;
+    if semantic_on(&db) {
+        embed_pending(&app);
+    }
+    r
+}
+
+fn semantic_on(db: &Db) -> bool {
+    conn(db).ok().and_then(|c| db::get(&c, "semantic_search")).as_deref() == Some("1")
 }
 
 #[tauri::command]
@@ -960,15 +969,122 @@ fn doc_remove(db: State<Db>, id: i64) -> Res<()> {
 }
 
 #[tauri::command]
-async fn doc_refresh(db: State<'_, Db>) -> Res<(usize, usize)> {
+async fn doc_refresh(app: AppHandle, db: State<'_, Db>) -> Res<(usize, usize)> {
     let p = active(&db);
     let c = db.path.clone();
-    tokio::task::spawn_blocking(move || docs::refresh(&db::open(std::path::Path::new(&c)).map_err(err)?, p)).await.map_err(err)?
+    let r = tokio::task::spawn_blocking(move || docs::refresh(&db::open(std::path::Path::new(&c)).map_err(err)?, p)).await.map_err(err)?;
+    if semantic_on(&db) {
+        embed_pending(&app);
+    }
+    r
 }
 
 #[tauri::command]
-fn doc_search(db: State<Db>, q: String) -> Res<Vec<docs::Hit>> {
-    docs::search(&*conn(&db)?, &q, active(&db), 8)
+async fn doc_search(app: AppHandle, q: String) -> Res<Vec<docs::Hit>> {
+    let p = active(&app.state::<Db>());
+    search_smart(&app, &q, p, 8).await
+}
+
+static EMBEDDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Port of the embedding server (started on first use). Needs the downloaded model and the llama.cpp runtime.
+async fn embed_port(app: &AppHandle) -> Res<u16> {
+    let e = app.state::<embed::Embedder>();
+    if e.srv.alive() {
+        return Ok(e.srv.port.load(SeqCst));
+    }
+    let dir = data_dir(app)?;
+    let (exe, model) = (runtime::exe(&dir.join("runtime")), dir.join("models").join(embed::FILE));
+    if !exe.exists() || !model.exists() {
+        return Err("Модель эмбеддингов или движок не установлены".into());
+    }
+    e.srv.start_with(&exe, &model, 0, 1024, 2, &["--embedding", "--pooling", "mean", "-b", "1024", "-ub", "1024"]).await
+}
+
+/// Word search, plus (when switched on and available) vector search merged by rank. Any failure of the vector part falls back to words.
+async fn search_smart(app: &AppHandle, q: &str, project: Option<i64>, limit: i64) -> Res<Vec<docs::Hit>> {
+    let db = app.state::<Db>();
+    let (words, on) = {
+        let c = conn(&db)?;
+        (docs::search(&c, q, project, limit * 3)?, db::get(&c, "semantic_search").as_deref() == Some("1"))
+    };
+    let take = limit as usize;
+    if !on {
+        return Ok(words.into_iter().take(take).collect());
+    }
+    let vectors = async {
+        let qv = embed::embed(embed_port(app).await?, q, "query: ").await?;
+        embed::vector_rank(&*conn(&db)?, &qv, project, take * 3)
+    }
+    .await;
+    Ok(match vectors {
+        Ok(v) if !v.is_empty() => embed::fuse(words, v, take),
+        _ => words.into_iter().take(take).collect(),
+    })
+}
+
+/// Gives vectors to every fragment that has none (runs in the background, one run at a time).
+fn embed_pending(app: &AppHandle) {
+    if EMBEDDING.swap(true, SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let r: Result<(), String> = async {
+            let path = app.state::<Db>().path.clone();
+            let c = db::open(std::path::Path::new(&path)).map_err(err)?;
+            let port = embed_port(&app).await?;
+            loop {
+                let todo = embed::missing(&c, 16).map_err(err)?;
+                if todo.is_empty() {
+                    return Ok(());
+                }
+                for (cid, text) in todo {
+                    let v = embed::embed(port, &text, "passage: ").await?;
+                    embed::store(&c, cid, &v).map_err(err)?;
+                }
+                let (all, done) = embed::counts(&c);
+                let _ = app.emit("embed-progress", json!({ "done": done, "all": all }));
+            }
+        }
+        .await;
+        EMBEDDING.store(false, SeqCst);
+        if let Err(e) = r {
+            let _ = app.emit("embed-progress", json!({ "error": e }));
+        }
+    });
+}
+
+#[derive(serde::Serialize)]
+struct SemanticState { enabled: bool, model: bool, chunks: i64, embedded: i64 }
+
+#[tauri::command]
+fn semantic_state(app: AppHandle, db: State<Db>) -> Res<SemanticState> {
+    let c = conn(&db)?;
+    let (chunks, embedded) = embed::counts(&c);
+    Ok(SemanticState { enabled: db::get(&c, "semantic_search").as_deref() == Some("1"), model: data_dir(&app)?.join("models").join(embed::FILE).exists(), chunks, embedded })
+}
+
+/// Switching on is the consent to download the 132 MB model; switching off keeps the vectors.
+#[tauri::command]
+async fn semantic_enable(app: AppHandle, on: bool) -> Res<()> {
+    let db = app.state::<Db>();
+    if !on {
+        db::set(&*conn(&db)?, "semantic_search", "0").map_err(err)?;
+        app.state::<embed::Embedder>().srv.stop();
+        return Ok(());
+    }
+    let dir = data_dir(&app)?;
+    if !runtime::exe(&dir.join("runtime")).exists() {
+        return Err("Сначала установите модель чата: движок llama.cpp ещё не скачан".into());
+    }
+    let dest = dir.join("models").join(embed::FILE);
+    if !dest.exists() {
+        runtime::download(&app, embed::URL, &dest, "Модель смыслового поиска", None).await?;
+    }
+    db::set(&*conn(&db)?, "semantic_search", "1").map_err(err)?;
+    embed_pending(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1216,8 +1332,8 @@ async fn agent_own_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: Option<&
         if ask(Kind::Read, true) && !mcp.ask(app, "Агент", tool, args).await {
             return Err("Отклонено пользователем".into());
         }
-        let c = conn(db)?;
-        let hits = docs::search(&c, &s("query"), chat::active_project(&c), 5)?;
+        let project = chat::active_project(&*conn(db)?);
+        let hits = search_smart(app, &s("query"), project, 5).await?;
         return Ok(if hits.is_empty() { "Ничего не найдено".to_string() } else { hits.iter().map(|h| format!("{} (фрагмент {}):\n{}", h.name, h.n, h.text.chars().take(700).collect::<String>())).collect::<Vec<_>>().join("\n---\n") });
     }
     if matches!(tool, "system_info" | "list_dir" | "find_files" | "make_dir" | "move_item" | "copy_item" | "trash_item" | "backup" | "open_item" | "ocr_image" | "window_list" | "clipboard_get" | "clipboard_set" | "screenshot" | "type_text" | "key_press" | "mouse_click") {
@@ -1772,14 +1888,14 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
         chat::project_of(&c, chat_id).map_err(err)?.map(|p| projects::context(&c, p)).filter(|t| !t.is_empty())
     };
     // long-term memory (only if switched on) and fragments of the project's documents (only if switched on)
-    let (mem_ctx, hits) = {
+    let (mem_ctx, rag_project) = {
         let c = conn(&db)?;
-        let hits = if db::get(&c, "rag_in_chat").as_deref() == Some("1") {
-            docs::search(&c, &text, chat::project_of(&c, chat_id).map_err(err)?, 4).unwrap_or_default()
-        } else {
-            vec![]
-        };
-        (memory::context(&c), hits)
+        let rag = if db::get(&c, "rag_in_chat").as_deref() == Some("1") { Some(chat::project_of(&c, chat_id).map_err(err)?) } else { None };
+        (memory::context(&c), rag)
+    };
+    let hits = match rag_project {
+        Some(p) => search_smart(&app, &text, p, 4).await.unwrap_or_default(),
+        None => vec![],
     };
     let rag_ctx = (!hits.is_empty()).then(|| {
         let mut t = String::from("Фрагменты из документов пользователя. Отвечай по ним и указывай номер источника в квадратных скобках, например [1]. Если в них нет ответа, так и скажи.\n");
@@ -1926,6 +2042,7 @@ pub fn run() {
             app.manage(runtime::Server::default());
             app.manage(mcp::Mcp::default());
             app.manage(pty::Ptys::default());
+            app.manage(embed::Embedder::default());
             // Unloads an idle model to free memory; the next message starts it again from the UI.
             let h = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -1943,7 +2060,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, pty_open, pty_write, pty_resize, pty_close, ui_ready, autostart_get, autostart_set, doc_add, resource_state, update_check, runtime_update, stt_status, stt_install, stt_transcribe, doc_list, doc_remove, doc_refresh, doc_search, doc_text, memory_list, memory_save, memory_delete, memory_clear, memory_enable, memory_export, chats_clear_all, chats_import, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, pty_open, pty_write, pty_resize, pty_close, ui_ready, autostart_get, autostart_set, doc_add, semantic_state, semantic_enable, resource_state, update_check, runtime_update, stt_status, stt_install, stt_transcribe, doc_list, doc_remove, doc_refresh, doc_search, doc_text, memory_list, memory_save, memory_delete, memory_clear, memory_enable, memory_export, chats_clear_all, chats_import, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())

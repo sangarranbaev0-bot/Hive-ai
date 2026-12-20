@@ -170,6 +170,7 @@ const MIGRATIONS: &[&str] = &[
         text TEXT NOT NULL,
         created INTEGER NOT NULL
      );",
+    "CREATE TABLE chunk_vec (cid INTEGER PRIMARY KEY, v BLOB NOT NULL);",
 ];
 
 #[derive(Serialize)]
