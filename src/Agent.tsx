@@ -31,6 +31,7 @@ export function AgentPanel({ onChanged }: { onChanged?: () => void }) {
   const [effort, setEffort] = useState(3);
   const [providers, setProviders] = useState<Provider[]>([]);
   const [log, setLog] = useState<Line[]>([]);
+  const [live, setLive] = useState("");
   const [plan, setPlan] = useState<[string, boolean][]>([]);
   const [busy, setBusy] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -71,6 +72,8 @@ export function AgentPanel({ onChanged }: { onChanged?: () => void }) {
     const un = listen<{ run_id: number; kind: string; text: string }>("agent", (e) => {
       const { kind, text } = e.payload;
       if (kind === "plan") return setPlan(JSON.parse(text));
+      if (kind === "partial") return setLive(text);
+      setLive("");
       setLog((o) => (kind === "status" ? o.filter((x) => x.kind !== "status") : o).concat({ kind, text }));
       if (kind === "result") cb.current?.();
     });
@@ -154,6 +157,7 @@ export function AgentPanel({ onChanged }: { onChanged?: () => void }) {
       <div className="out">
         {log.length === 0 && "Опишите задачу. Агент составит план, выберет инструменты (файлы проекта, команды, MCP, навыки, плагины), будет проверять результат и исправлять ошибки. Журнал сохраняется, изменения файлов можно отменить."}
         {log.map((l, i) => (l.kind === "status" || l.kind === "start" || l.kind === "done" ? <div key={i} className="alog"><small>{l.text}</small></div> : <div key={i} className={"alog " + l.kind}><small>{LABEL[l.kind]}</small><pre>{l.text}</pre></div>))}
+        {live && <div className="alog say"><small>Агент пишет…</small><pre>{live.slice(-3000)}</pre></div>}
       </div>
       {msg && <div className="note" onClick={() => setMsg(null)}>{msg}</div>}
       {busy && (

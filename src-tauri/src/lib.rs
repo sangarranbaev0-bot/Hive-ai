@@ -1698,8 +1698,21 @@ async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::
             history.remove(1);
         }
         lg("status", &format!("Шаг {step} из {max_steps} · {}", cloud_p.as_ref().map_or("локальная модель".to_string(), |p| p.name.clone())));
-        let o = cloud::Opts { system: Some(system.clone()), max_tokens: Some(3000), temperature: temp };
-        let (out, fail) = backend.stream(&history, &o, &AGENT.stop, |_| {}).await;
+        // a whole game file does not fit into 3000 tokens
+        let o = cloud::Opts { system: Some(system.clone()), max_tokens: Some(if game { 8000 } else { 3000 }), temperature: temp };
+        // the text appears live: a slow local model otherwise leaves the panel empty for minutes
+        let live = Mutex::new((String::new(), std::time::Instant::now()));
+        let (out, fail) = backend
+            .stream(&history, &o, &AGENT.stop, |t| {
+                if let Ok(mut g) = live.lock() {
+                    g.0.push_str(t);
+                    if g.1.elapsed().as_millis() > 400 {
+                        g.1 = std::time::Instant::now();
+                        let _ = app.emit("agent", json!({ "run_id": run_id, "kind": "partial", "text": g.0 }));
+                    }
+                }
+            })
+            .await;
         if let (Some(p), false) = (&cloud_p, out.is_empty()) {
             let tin: i64 = history.iter().map(|m| providers::est_tokens(m["content"].as_str().unwrap_or(""))).sum();
             let _ = providers::add_usage(&*conn(db)?, p, tin, providers::est_tokens(&out));
@@ -1716,6 +1729,12 @@ async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::
         let Some((sname, tname, args)) = mcp::parse_tool_call(&out) else {
             lg("done", "Готово");
             return Ok(());
+        };
+        // small models invent the server name ("my-server"): a tool name that exists only once is enough
+        let sname = {
+            let known = |n: &str| own.iter().any(|(s, t)| s == n && t["name"] == tname.as_str()) || ext.iter().any(|(s, _, t)| s == n && t["name"] == tname.as_str());
+            let same: Vec<String> = own.iter().map(|(s, t)| (s, t)).chain(ext.iter().map(|(s, _, t)| (s, t))).filter(|(_, t)| t["name"] == tname.as_str()).map(|(s, _)| s.clone()).collect();
+            if !known(&sname) && same.len() == 1 { same[0].clone() } else { sname }
         };
         lg("tool", &format!("{sname}/{tname} {}", args.to_string().chars().take(300).collect::<String>()));
         let result = if own.iter().any(|(n, t)| *n == sname && t["name"] == tname) {

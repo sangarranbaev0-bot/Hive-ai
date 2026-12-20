@@ -19,7 +19,7 @@ export default function Preview() {
       setDoc(h);
       setErr(null);
     } catch (e) {
-      setErr(String(e));
+      setErr(/index\.html|os error 2|не найден|не удаётся/i.test(String(e)) ? "Файла index.html пока нет: агент его не создал." : String(e));
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
