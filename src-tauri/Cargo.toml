@@ -1,6 +1,6 @@
 [package]
 name = "nexus-ai"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 
 [lib]
@@ -21,6 +21,7 @@ serde_json = "1"
 sha2 = "0.10"
 rand = "0.8"
 base64 = "0.22"
+serde_yaml = "0.9"
 tauri-plugin-updater = "2"
 sysinfo = "0.32"
 tokio = { version = "1", features = ["fs", "io-util", "time", "process", "sync"] }

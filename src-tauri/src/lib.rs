@@ -4,6 +4,7 @@ mod db;
 mod hw;
 mod mcp;
 mod models;
+mod plugins;
 mod providers;
 mod runtime;
 mod secrets;
@@ -549,6 +550,85 @@ fn mcp_log(db: State<Db>) -> Res<Vec<mcp::LogRow>> {
     mcp::log_list(&*conn(&db)?).map_err(err)
 }
 
+/// Where a tool comes from: an MCP server, the built-in skill loader, or an OpenAPI plugin.
+enum Src {
+    Mcp(mcp::Server),
+    Skills,
+    Api(plugins::Plugin),
+}
+
+#[tauri::command]
+fn plugin_list(db: State<Db>) -> Res<Vec<plugins::Plugin>> {
+    let mut v = plugins::list(&*conn(&db)?).map_err(err)?;
+    for p in &mut v {
+        p.has_key = secrets::get_named(&plugins::key_name(p.id)).is_some();
+        p.body.clear();
+    }
+    Ok(v)
+}
+
+/// Imports a skill, an OpenAPI description, an old plugin manifest or a GPT config (path, URL or pasted text).
+#[tauri::command]
+async fn plugin_import(db: State<'_, Db>, source: String) -> Res<Vec<String>> {
+    let found = plugins::prepare(&source).await?;
+    let c = conn(&db)?;
+    found.iter().map(|p| plugins::insert(&c, p).map(|_| p.name.clone())).collect()
+}
+
+#[tauri::command]
+fn plugin_save(db: State<Db>, plugin: plugins::Plugin, api_key: Option<String>) -> Res<()> {
+    plugins::update(&*conn(&db)?, &plugin)?;
+    if let Some(k) = api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        secrets::set_named(&plugins::key_name(plugin.id), k)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn plugin_clear_key(id: i64) {
+    secrets::delete_named(&plugins::key_name(id));
+}
+
+#[tauri::command]
+fn plugin_delete(db: State<Db>, id: i64) -> Res<()> {
+    secrets::delete_named(&plugins::key_name(id));
+    plugins::delete(&*conn(&db)?, id).map_err(err)
+}
+
+#[tauri::command]
+fn plugin_tools(db: State<Db>, id: i64) -> Res<Vec<Value>> {
+    Ok(plugins::tools(&plugins::get(&*conn(&db)?, id).map_err(err)?))
+}
+
+#[tauri::command]
+fn chat_set_persona(db: State<Db>, chat_id: i64, persona: Option<i64>) -> Res<()> {
+    chat::set_persona(&*conn(&db)?, chat_id, persona).map_err(err)
+}
+
+async fn run_src(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, name: &str, src: &Src, tool: &str, args: Value) -> Res<String> {
+    match src {
+        Src::Mcp(s) => run_tool(app, db, mcp, s, tool, args).await,
+        Src::Skills => {
+            let want = args["name"].as_str().unwrap_or("");
+            let c = conn(db)?;
+            plugins::list(&c)
+                .map_err(err)?
+                .into_iter()
+                .find(|p| p.kind == "skill" && p.enabled && p.name == want)
+                .map(|p| p.body.chars().take(12000).collect())
+                .ok_or_else(|| format!("Навыка «{want}» нет"))
+        }
+        Src::Api(p) => {
+            let (method, url, query, _) = plugins::build_request(p, tool, &args)?;
+            let shown = json!({ "запрос": format!("{method} {url}"), "параметры запроса": query, "аргументы": args });
+            let allowed = p.approve == "auto" || mcp.ask(app, name, tool, &shown).await;
+            let r = if allowed { plugins::call_api(p, secrets::get_named(&plugins::key_name(p.id)), tool, &args).await } else { Err("Вызов отклонён пользователем".to_string()) };
+            mcp::log_add(&*conn(db)?, name, tool, &shown, allowed, r.is_ok(), r.as_ref().map_or_else(Clone::clone, Clone::clone).as_str());
+            r
+        }
+    }
+}
+
 /// One tool call: permission (asked in the UI unless the server is set to auto), the call itself, a log entry.
 async fn run_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, s: &mcp::Server, tool: &str, args: Value) -> Res<String> {
     let allowed = s.approve == "auto" || mcp.ask(app, &s.name, tool, &args).await;
@@ -664,32 +744,42 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
     };
     srv.stop_flag.store(false, SeqCst);
 
-    // Tools of enabled MCP servers are offered to any model as a text protocol (a ```tool block); the user approves each call.
-    let mut tools: Vec<(mcp::Server, Value)> = vec![];
-    let servers: Vec<mcp::Server> = {
+    // Tools of enabled MCP servers, skills and OpenAPI plugins are offered to any model as a text protocol
+    // (a ```tool block); the user approves each call.
+    let mut tools: Vec<(String, Src, Value)> = vec![];
+    let (servers, pls, persona): (Vec<mcp::Server>, Vec<plugins::Plugin>, Option<String>) = {
         let c = conn(&db)?;
-        if db::get(&c, "mcp_in_chat").as_deref() == Some("0") {
-            vec![]
-        } else {
-            mcp::list(&c).map_err(err)?.into_iter().filter(|s| s.enabled).collect()
-        }
+        let servers = if db::get(&c, "mcp_in_chat").as_deref() == Some("0") { vec![] } else { mcp::list(&c).map_err(err)?.into_iter().filter(|s| s.enabled).collect() };
+        let pls: Vec<_> = plugins::list(&c).map_err(err)?.into_iter().filter(|p| p.enabled).collect();
+        let persona = chat::persona_of(&c, chat_id).map_err(err)?.and_then(|id| plugins::get(&c, id).ok()).filter(|p| p.kind == "gpt" && p.enabled).map(|p| p.body);
+        (servers, pls, persona)
     };
     for s in servers {
         match mcp.client(&s).await {
-            Ok(c) => tools.extend(c.tools.iter().map(|t| (s.clone(), t.clone()))),
+            Ok(c) => tools.extend(c.tools.iter().map(|t| (s.name.clone(), Src::Mcp(s.clone()), t.clone()))),
             Err(e) => {
                 mcp.drop_client(s.id);
                 status(&format!("Сервер MCP «{}» недоступен: {e}", s.name));
             }
         }
     }
-    let sys_text: Option<String> = match (len_sys, tools.is_empty()) {
-        (l, true) => l.map(str::to_string),
-        (l, false) => {
-            let list: Vec<(String, Value)> = tools.iter().map(|(s, t)| (s.name.clone(), t.clone())).collect();
-            Some(l.map_or_else(String::new, |l| format!("{l}\n\n")) + &mcp::tool_prompt(&list))
-        }
-    };
+    let skills: Vec<plugins::Plugin> = pls.iter().filter(|p| p.kind == "skill").cloned().collect();
+    if !skills.is_empty() {
+        tools.push(("skills".into(), Src::Skills, json!({ "name": "load_skill", "description": "Загружает инструкции навыка по имени", "inputSchema": { "type": "object", "properties": { "name": {} }, "required": ["name"] } })));
+    }
+    for p in pls.iter().filter(|p| p.kind == "openapi") {
+        tools.extend(plugins::tools(p).into_iter().map(|t| (p.name.clone(), Src::Api(p.clone()), t)));
+    }
+    let mut parts: Vec<String> = persona.into_iter().collect();
+    parts.extend(len_sys.map(str::to_string));
+    if !skills.is_empty() {
+        parts.push(plugins::skill_prompt(&skills));
+    }
+    if !tools.is_empty() {
+        let list: Vec<(String, Value)> = tools.iter().map(|(n, _, t)| (n.clone(), t.clone())).collect();
+        parts.push(mcp::tool_prompt(&list));
+    }
+    let sys_text: Option<String> = (!parts.is_empty()).then(|| parts.join("\n\n"));
 
     let mut history = history;
     let mut failure = None;
@@ -735,10 +825,16 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
         failure = fail;
         let call = if failure.is_none() && round < 3 && !srv.stop_flag.load(SeqCst) { mcp::parse_tool_call(&out) } else { None };
         let Some((sname, tname, args)) = call else { break };
-        let result = match tools.iter().find(|(s, t)| s.name == sname && t["name"] == tname) {
-            Some((s, _)) => {
-                status(&format!("Инструмент {sname}/{tname}…"));
-                run_tool(&app, &db, &mcp, s, &tname, args).await
+        let result = match tools.iter().find(|(n, _, t)| *n == sname && t["name"] == tname) {
+            Some((n, src, t)) => {
+                // The adapter for small models: arguments are checked before the user is asked anything.
+                let miss = plugins::missing_required(&t["inputSchema"], &args);
+                if miss.is_empty() {
+                    status(&format!("Инструмент {sname}/{tname}…"));
+                    run_src(&app, &db, &mcp, n, src, &tname, args).await
+                } else {
+                    Err(format!("Не хватает параметров: {}. Повтори вызов с ними", miss.join(", ")))
+                }
             }
             None => Err("Такого инструмента нет".to_string()),
         };
@@ -768,7 +864,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())

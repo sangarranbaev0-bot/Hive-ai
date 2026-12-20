@@ -7,8 +7,9 @@ import Models from "./Models";
 import Markdown from "./Markdown";
 import Settings from "./Settings";
 import Mcp from "./Mcp";
+import Plugins, { Plugin } from "./Plugins";
 
-type ChatItem = { id: number; title: string; provider_id: number | null; effort: number; length: string; auto_model: boolean };
+type ChatItem = { id: number; title: string; provider_id: number | null; effort: number; length: string; auto_model: boolean; persona: number | null };
 const EFFORT = ["1 · Быстро", "2 · Лёгкий", "3 · Обычный", "4 · С планом", "5 · Глубокий (план + проверка)"];
 const LENGTH: [string, string][] = [["short", "Кратко"], ["standard", "Обычно"], ["detailed", "Подробно"], ["max", "Максимально"]];
 type Msg = { id: number; role: string; content: string; model: string | null };
@@ -32,6 +33,9 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const [renaming, setRenaming] = useState<number | null>(null);
   const [showSet, setShowSet] = useState(false);
   const [showMcp, setShowMcp] = useState(false);
+  const [showPl, setShowPl] = useState(false);
+  const [personas, setPersonas] = useState<Plugin[]>([]);
+  const [pendingPersona, setPendingPersona] = useState<number | null>(null);
   const [ask, setAsk] = useState<{ id: number; server: string; tool: string; args: unknown } | null>(null);
   const activeRef = useRef<number | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
@@ -39,6 +43,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
 
   const loadProviders = useCallback(() => invoke<Provider[]>("provider_list").then(setProviders), []);
   const loadChats = useCallback(() => invoke<ChatItem[]>("chat_search", { q: query }).then(setChats), [query]);
+  const loadPersonas = useCallback(() => invoke<Plugin[]>("plugin_list").then((l) => setPersonas(l.filter((p) => p.kind === "gpt" && p.enabled))), []);
   const loadDefaults = useCallback(async () => {
     const [e, l] = await Promise.all([invoke<string>("setting_get", { key: "default_effort" }), invoke<string>("setting_get", { key: "default_length" })]);
     setOpt((o) => ({ ...o, effort: Number(e) || 3, length: l || "standard" }));
@@ -49,6 +54,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     void loadChats();
     void loadProviders();
     void loadDefaults();
+    void loadPersonas();
     invoke("start_model").then(() => {
       setModel("ready");
       void invoke<string | null>("hw_notice_take").then((n) => n && setInfo(n));
@@ -68,7 +74,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
       void st.then((f) => f());
       void ap.then((f) => f());
     };
-  }, [loadChats, loadProviders, loadDefaults]);
+  }, [loadChats, loadProviders, loadDefaults, loadPersonas]);
 
   useEffect(() => {
     setStream(null);
@@ -135,6 +141,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     if (id === null) {
       id = await invoke<number>("chat_create");
       await invoke("chat_set_options", { chatId: id, providerId: pending, auto: opt.auto, effort: opt.effort, length: opt.length });
+      if (pendingPersona !== null) await invoke("chat_set_persona", { chatId: id, persona: pendingPersona });
       await loadChats();
       setActive(id);
     }
@@ -188,6 +195,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         <button onClick={() => setShowSet(true)}>Настройки</button>
         <button onClick={() => setShowModels(true)}>Модели</button>
         <button onClick={() => setShowMcp(true)}>Инструменты MCP</button>
+        <button onClick={() => setShowPl(true)}>Плагины</button>
         <button onClick={() => setShowProv(true)}>Провайдеры API</button>
         <UpdateButton />
       </aside>
@@ -206,6 +214,20 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           <select value={o.length} onChange={(e) => void save(current, { ...o, length: e.target.value })} aria-label="Длина ответа">
             {LENGTH.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
           </select>
+          {personas.length > 0 && (
+            <select
+              aria-label="Роль GPT"
+              value={(active !== null ? chat?.persona : pendingPersona) ?? ""}
+              onChange={(e) => {
+                const v = e.target.value === "" ? null : Number(e.target.value);
+                if (active !== null) void invoke("chat_set_persona", { chatId: active, persona: v }).then(loadChats);
+                else setPendingPersona(v);
+              }}
+            >
+              <option value="">Без роли</option>
+              {personas.map((p) => <option key={p.id} value={p.id}>Роль: {p.name}</option>)}
+            </select>
+          )}
           {active !== null && <button onClick={() => void exportChat()}>Экспорт</button>}
           <span>
             {cloud
@@ -246,6 +268,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         </div>
       </section>
       {showSet && <Settings theme={theme} setTheme={setTheme} onClose={() => { setShowSet(false); void loadDefaults(); }} />}
+      {showPl && <Plugins onClose={() => { setShowPl(false); void loadPersonas(); }} />}
       {showMcp && <Mcp onClose={() => setShowMcp(false)} onInsert={(t) => setInput((i) => (i ? i + "\n\n" : "") + t)} />}
       {ask && (
         <div className="modal">

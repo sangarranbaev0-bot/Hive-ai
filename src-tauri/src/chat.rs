@@ -9,6 +9,7 @@ pub struct Chat {
     pub effort: i64,
     pub length: String,
     pub auto_model: bool,
+    pub persona: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -30,10 +31,10 @@ pub fn create(c: &Connection) -> R<i64> {
 }
 
 fn chat_row(r: &rusqlite::Row) -> R<Chat> {
-    Ok(Chat { id: r.get(0)?, title: r.get(1)?, provider_id: r.get(2)?, effort: r.get(3)?, length: r.get(4)?, auto_model: r.get(5)? })
+    Ok(Chat { id: r.get(0)?, title: r.get(1)?, provider_id: r.get(2)?, effort: r.get(3)?, length: r.get(4)?, auto_model: r.get(5)?, persona: r.get(6)? })
 }
 
-const CHAT_COLS: &str = "id, title, provider_id, effort, length, auto_model";
+const CHAT_COLS: &str = "id, title, provider_id, effort, length, auto_model, persona";
 
 /// Chats whose title or any message contains `q` (case-insensitive for ASCII; SQLite LIKE).
 pub fn search(c: &Connection, q: &str) -> R<Vec<Chat>> {
@@ -44,6 +45,14 @@ pub fn search(c: &Connection, q: &str) -> R<Vec<Chat>> {
     ))?;
     let rows = s.query_map([like], chat_row)?;
     rows.collect()
+}
+
+pub fn set_persona(c: &Connection, id: i64, persona: Option<i64>) -> R<()> {
+    c.execute("UPDATE chats SET persona = ?1 WHERE id = ?2", params![persona, id]).map(|_| ())
+}
+
+pub fn persona_of(c: &Connection, id: i64) -> R<Option<i64>> {
+    c.query_row("SELECT persona FROM chats WHERE id = ?1", [id], |r| r.get(0))
 }
 
 pub fn rename(c: &Connection, id: i64, title: &str) -> R<()> {

@@ -72,6 +72,19 @@ const MIGRATIONS: &[&str] = &[
         ok INTEGER NOT NULL,
         result TEXT NOT NULL
      );",
+    "CREATE TABLE plugins (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        body TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        approve TEXT NOT NULL DEFAULT 'ask',
+        base_url TEXT NOT NULL DEFAULT '',
+        auth_header TEXT NOT NULL DEFAULT '',
+        auth_prefix TEXT NOT NULL DEFAULT ''
+     );
+     ALTER TABLE chats ADD COLUMN persona INTEGER REFERENCES plugins(id) ON DELETE SET NULL;",
 ];
 
 #[derive(Serialize)]

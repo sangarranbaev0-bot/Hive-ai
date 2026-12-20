@@ -594,13 +594,29 @@ pub fn tool_prompt(tools: &[(String, Value)]) -> String {
     s
 }
 
-/// Reads a ```tool {...}``` block from a model answer: (server, tool, args).
-pub fn parse_tool_call(out: &str) -> Option<(String, String, Value)> {
-    let a = out.find("```tool")? + 7;
-    let body = &out[a..];
-    let body = &body[..body.find("```").unwrap_or(body.len())];
+fn call_from(body: &str) -> Option<(String, String, Value)> {
     let v: Value = serde_json::from_str(body.trim()).ok()?;
-    Some((v["server"].as_str()?.to_string(), v["tool"].as_str()?.to_string(), if v["args"].is_object() { v["args"].clone() } else { json!({}) }))
+    let tool = v["tool"].as_str()?;
+    let (server, tool) = match v["server"].as_str() {
+        Some(s) => (s, tool),
+        None => tool.split_once('/')?,
+    };
+    let args = ["args", "arguments", "parameters"].iter().map(|k| &v[*k]).find(|a| a.is_object()).cloned().unwrap_or_else(|| json!({}));
+    Some((server.to_string(), tool.to_string(), args))
+}
+
+/// Reads a tool call from a model answer: (server, tool, args). Small models are sloppy, so this accepts a ```tool or
+/// ```json block, a bare JSON object, "tool":"server/name", and "arguments"/"parameters" instead of "args".
+pub fn parse_tool_call(out: &str) -> Option<(String, String, Value)> {
+    for (i, seg) in out.split("```").enumerate() {
+        if i % 2 == 1 {
+            if let Some(r) = call_from(seg.split_once('\n').map_or(seg, |x| x.1)) {
+                return Some(r);
+            }
+        }
+    }
+    let (a, b) = (out.find('{')?, out.rfind('}')?);
+    out.get(a..=b).and_then(call_from)
 }
 
 #[cfg(test)]
@@ -683,6 +699,11 @@ for line in sys.stdin:
         assert_eq!((s.as_str(), t.as_str(), a["path"].as_str()), ("fs", "read", Some("a")));
         assert!(parse_tool_call("обычный ответ").is_none());
         assert!(parse_tool_call("```tool\nне json\n```").is_none());
+        let (s, t, a) = parse_tool_call("```json\n{\"tool\":\"fs/read\",\"arguments\":{\"path\":\"b\"}}\n```").unwrap();
+        assert_eq!((s.as_str(), t.as_str(), a["path"].as_str()), ("fs", "read", Some("b")));
+        let (s, t, _) = parse_tool_call("Вызываю: {\"server\":\"x\",\"tool\":\"y\"} вот").unwrap();
+        assert_eq!((s.as_str(), t.as_str()), ("x", "y"));
+        assert!(parse_tool_call("```python\nprint({\"a\": 1})\n```").is_none());
         let dir = std::env::temp_dir().join(format!("nexus-mcp2-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let c = crate::db::open(&dir.join("t.db")).unwrap();
