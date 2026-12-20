@@ -17,7 +17,7 @@ export const handoff: { v: { task: string; game: boolean } | null } = { v: null 
 export function intentOf(text: string): "game" | "task" | null {
   const t = text.trim();
   if (t.length < 12 || t.endsWith("?") || t.startsWith("/")) return null;
-  const make = "(?:создай|сделай|напиши|разработай|сгенерируй|построй|собери|смоделируй|нарисуй)";
+  const make = "(?:подключись|создай|сделай|напиши|разработай|сгенерируй|построй|собери|смоделируй|нарисуй)";
   if (new RegExp(`${make}[^.!?\\n]{0,40}(?:игр|game)`, "i").test(t)) return "game";
   if (new RegExp(`${make}[^.!?\\n]{0,30}(?:3d|3д|модел|сайт|приложени|программ|скрипт|лендинг|бот|страниц|персонаж|анимаци)`, "i").test(t)) return "task";
   return null;

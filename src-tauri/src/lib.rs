@@ -15,6 +15,7 @@ mod plugins;
 mod projects;
 mod resource;
 mod stt;
+mod web;
 mod providers;
 mod pty;
 mod runtime;
@@ -1376,6 +1377,8 @@ fn agent_tools(with_files: bool) -> Vec<(String, Value)> {
         t("agent", "step_done", "Отметить шаг плана выполненным (index с 1)", &["index"]),
     ];
     v.extend([
+        t("web", "fetch_url", "Прочитать страницу в интернете (http/https, текст без разметки); так ищи сведения, документацию и примеры", &["url"]),
+        t("agent", "connect_app", "Подключить приложение, если для задачи нужен инструмент, которого нет: blender (3D), files (файлы проекта), git (репозиторий проекта), memory (память), time (время). Пользователь подтвердит запуск", &["name"]),
         t("docs", "search_docs", "Найти в проиндексированных документах пользователя (по словам), возвращает фрагменты с источниками", &["query"]),
         t("pc", "ocr_image", "Распознать текст на картинке (png, jpg, bmp, gif) средствами Windows; путь в разрешённой папке", &["path"]),
         t("pc", "window_list", "Список открытых окон (программа и заголовок)", &[]),
@@ -1413,6 +1416,38 @@ async fn agent_own_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: Option<&
     use agent::Kind;
     let s = |k: &str| args[k].as_str().unwrap_or("").to_string();
     let ask = |kind: Kind, allowed: bool| agent::needs_ask(level, kind, allowed);
+    if tool == "fetch_url" {
+        if ask(Kind::Read, true) && !mcp.ask(app, "Агент", tool, args).await {
+            return Err("Отклонено пользователем".into());
+        }
+        return web::fetch(&s("url")).await.map(|t| t.chars().take(12_000).collect());
+    }
+    if tool == "connect_app" {
+        let name = s("name");
+        let (cmd, a): (&str, Vec<String>) = match (name.as_str(), root) {
+            ("blender", _) => ("uvx", vec!["blender-mcp".into()]),
+            ("memory", _) => ("npx", vec!["-y".into(), "@modelcontextprotocol/server-memory".into()]),
+            ("time", _) => ("uvx", vec!["mcp-server-time".into()]),
+            ("files", Some(r)) => ("npx", vec!["-y".into(), "@modelcontextprotocol/server-filesystem".into(), r.to_string_lossy().into()]),
+            ("git", Some(r)) => ("uvx", vec!["mcp-server-git".into(), "--repository".into(), r.to_string_lossy().into()]),
+            ("files" | "git", None) => return Err("Сначала нужна папка проекта".into()),
+            _ => return Err("Можно подключить: blender, files, git, memory, time".into()),
+        };
+        if !mcp::command_exists(cmd) {
+            return Err(format!("Нужна программа «{cmd}»: {}", if cmd == "npx" { "установите Node.js с nodejs.org" } else { "установите uv с docs.astral.sh/uv" }));
+        }
+        // starting a program is asked about on every level
+        if !mcp.ask(app, "Агент", "Подключить приложение (запустит программу на компьютере)", &json!({ "name": name, "command": format!("{cmd} {}", a.join(" ")) })).await {
+            return Err("Подключение отклонено пользователем".into());
+        }
+        let c = conn(db)?;
+        if let Some(old) = mcp::list(&c).map_err(err)?.into_iter().find(|x| x.name == name) {
+            mcp::save(&c, &mcp::Server { enabled: true, ..old })?;
+        } else {
+            mcp::save(&c, &mcp::Server { id: 0, name: name.clone(), transport: "stdio".into(), command: cmd.into(), args: a, env: Default::default(), url: String::new(), enabled: true, approve: "ask".into(), signed_in: false })?;
+        }
+        return Ok(format!("Приложение {name} подключено, его инструменты появятся на следующем шаге"));
+    }
     if tool == "search_docs" {
         if ask(Kind::Read, true) && !mcp.ask(app, "Агент", tool, args).await {
             return Err("Отклонено пользователем".into());
@@ -1599,29 +1634,34 @@ async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::
         let _ = app.emit("agent", json!({ "run_id": run_id, "kind": kind, "text": text }));
     };
     lg("start", &format!("Задача: {task}\nУровень: {autonomy}"));
-    let (ext, skills) = collect_tools(db, mcp, &|t| lg("status", t)).await?;
+    let (mut ext, mut skills) = collect_tools(db, mcp, &|t| lg("status", t)).await?;
     let own = agent_tools(root.is_some());
-    let mut list: Vec<(String, Value)> = own.clone();
-    list.extend(ext.iter().map(|(n, _, t)| (n.clone(), t.clone())));
-    let mut system = format!(
-        "Ты автономный агент. Порядок работы: пойми цель, изучи контекст, составь план (set_plan), выполняй шаги нужными инструментами, после каждого важного шага проверяй результат, отмечай выполненное (step_done), при ошибке найди причину и исправь. Не выдумывай содержимое файлов и результаты: сначала читай и проверяй. Если действие можно выполнить подключённым инструментом (MCP, плагин), используй его. За раз один вызов инструмента. Когда цель достигнута или дальше идти нельзя, дай короткий итог без вызова инструментов.\n\n{}",
-        mcp::tool_prompt(&list)
-    );
-    if game {
-        system.push_str("\n\n");
-        system.push_str(GAME_PROMPT);
-    }
-    if !skills.is_empty() {
-        system.push_str("\n\n");
-        system.push_str(&plugins::skill_prompt(&skills));
-    }
-    if let Some(ctx) = {
-        let c = conn(db)?;
-        chat::active_project(&c).map(|p| projects::context(&c, p)).filter(|t| !t.is_empty())
-    } {
-        system.push_str("\n\n");
-        system.push_str(&ctx);
-    }
+    // rebuilt after connect_app, when new tools appear
+    let mk_system = |ext: &[(String, Src, Value)], skills: &[plugins::Plugin]| -> Res<String> {
+        let mut list: Vec<(String, Value)> = own.clone();
+        list.extend(ext.iter().map(|(n, _, t)| (n.clone(), t.clone())));
+        let mut system = format!(
+            "Ты автономный агент и работаешь сам, как опытный помощник-разработчик: пользователь описал цель и больше ничего делать не будет. Порядок: пойми цель, изучи контекст, составь план (set_plan), выполняй шаги нужными инструментами, после каждого важного шага проверяй результат, отмечай выполненное (step_done), при ошибке найди причину и исправь. Не выдумывай содержимое файлов и результаты: сначала читай и проверяй. Не отказывайся из-за нехватки инструмента: если нужного нет, подключи приложение (connect_app), найди сведения в интернете (fetch_url) или сделай задачу кодом. Не задавай вопросов пользователю, если можно разумно решить самому. Если действие можно выполнить подключённым инструментом (MCP, плагин), используй его. За раз один вызов инструмента. Когда цель достигнута или дальше идти нельзя, дай короткий итог без вызова инструментов.\n\n{}",
+            mcp::tool_prompt(&list)
+        );
+        if game {
+            system.push_str("\n\n");
+            system.push_str(GAME_PROMPT);
+        }
+        if !skills.is_empty() {
+            system.push_str("\n\n");
+            system.push_str(&plugins::skill_prompt(skills));
+        }
+        if let Some(ctx) = {
+            let c = conn(db)?;
+            chat::active_project(&c).map(|p| projects::context(&c, p)).filter(|t| !t.is_empty())
+        } {
+            system.push_str("\n\n");
+            system.push_str(&ctx);
+        }
+        Ok(system)
+    };
+    let mut system = mk_system(&ext, &skills)?;
     let mut history = vec![json!({ "role": "user", "content": task })];
     let mut step = 0;
     loop {
@@ -1704,6 +1744,10 @@ async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::
                 None => Err("Такого инструмента нет".to_string()),
             }
         };
+        if tname == "connect_app" && result.is_ok() {
+            (ext, skills) = collect_tools(db, mcp, &|t| lg("status", t)).await?;
+            system = mk_system(&ext, &skills)?;
+        }
         let body: String = result.unwrap_or_else(|e| format!("Ошибка: {e}")).chars().take(6000).collect();
         lg("result", &body.chars().take(1500).collect::<String>());
         if let Ok(g) = AGENT.plan.lock() {
