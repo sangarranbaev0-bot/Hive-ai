@@ -137,6 +137,7 @@ impl Backend {
             };
             if let Some(t) = t {
                 out.push_str(t);
+                crate::resource::touch();
                 on_token(t);
             }
             true
@@ -170,6 +171,7 @@ async fn custom_call(p: &Provider, key: Option<&str>, history: &[Value], o: &Opt
     .await;
     match r {
         Ok(t) => {
+            crate::resource::touch();
             on_token(&t);
             (t, None)
         }

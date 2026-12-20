@@ -12,6 +12,7 @@ mod memory;
 mod models;
 mod plugins;
 mod projects;
+mod resource;
 mod stt;
 mod providers;
 mod runtime;
@@ -117,22 +118,24 @@ async fn launch(app: &AppHandle, db: &Db, srv: &runtime::Server, id: &str) -> Re
         return Err("Модель не установлена".into());
     }
     let h = hardware(app).await?;
-    let (cpu_only, ctx) = {
+    let (cpu_only, ctx, threads) = {
         let c = conn(db)?;
         if hw::changed(&c, &hw::fingerprint(&h)) {
             let rec = models::find(models::recommend(&h.class)).map_or("", |m| m.name);
             let _ = db::set(&c, "hw_notice", &format!("Железо изменилось: профиль {} (класс {}). Рекомендуемая модель: {rec}.", hw::profile(&h.class), h.class));
         }
-        (db::get(&c, "gpu_mode").as_deref() == Some("cpu"), ctx_size(&c, false) as u32)
+        let mode = resource::Mode::parse(db::get(&c, "perf_mode").as_deref());
+        (db::get(&c, "gpu_mode").as_deref() == Some("cpu"), mode.ctx_cap(ctx_size(&c, false) as u32), mode.threads(sysinfo::System::new_all().cpus().len()))
     };
+    resource::touch();
     let ngl = match (&h.gpu, cpu_only) {
         (Some(g), false) => g.vram_mb.map_or(99, |v| models::gpu_layers(m, v as f64 / 1024.0)),
         _ => 0,
     };
     let exe = runtime::exe(&dir.join("runtime"));
-    if ngl > 0 && srv.start(&exe, &path, ngl, ctx).await.is_ok() {
+    if ngl > 0 && srv.start(&exe, &path, ngl, ctx, threads).await.is_ok() {
     } else {
-        srv.start(&exe, &path, 0, ctx).await?;
+        srv.start(&exe, &path, 0, ctx, threads).await?;
     }
     *srv.model.lock().map_err(err)? = m.name.to_string();
     *srv.model_id.lock().map_err(err)? = id.to_string();
@@ -198,6 +201,7 @@ fn setting_set(db: State<Db>, key: String, value: String) -> Res<()> {
         "mcp_in_chat" => ["0", "1"].contains(&value.as_str()),
         "agent_allow" => value.len() <= 2000,
         "pc_dirs" => value.len() <= 4000,
+        "perf_mode" => ["eco", "balanced", "performance"].contains(&value.as_str()),
         "rag_in_chat" => ["0", "1"].contains(&value.as_str()),
         "ctx_size" => ["2048", "4096", "8192", "16384", "32768"].contains(&value.as_str()),
         _ => false,
@@ -310,6 +314,17 @@ fn ctx_size(c: &rusqlite::Connection, cloud: bool) -> i64 {
         return 32000;
     }
     db::get(c, "ctx_size").and_then(|v| v.parse::<i64>().ok()).map_or(8192, |v| v.clamp(2048, 32768))
+}
+
+#[derive(serde::Serialize)]
+struct Resources { load: resource::Load, mode: String, running: bool, model: String, idle_s: i64, idle_limit_s: i64 }
+
+#[tauri::command]
+async fn resource_state(db: State<'_, Db>, srv: State<'_, runtime::Server>) -> Res<Resources> {
+    let mode = resource::Mode::parse(db::get(&*conn(&db)?, "perf_mode").as_deref());
+    let load = tokio::task::spawn_blocking(resource::sample).await.map_err(err)?;
+    let running = srv.alive();
+    Ok(Resources { load, mode: format!("{mode:?}").to_lowercase(), running, model: srv.model.lock().map_err(err)?.clone(), idle_s: resource::idle_secs(), idle_limit_s: mode.idle_limit() })
 }
 
 #[tauri::command]
@@ -1554,6 +1569,7 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
     if image.as_ref().is_some_and(|i| i.len() > 8_000_000) {
         return Err("Изображение слишком большое (максимум около 5 МБ)".into());
     }
+    resource::touch();
     let status = |s: &str| {
         let _ = app.emit("chat-status", json!({ "chat_id": chat_id, "text": s }));
     };
@@ -1600,10 +1616,13 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
                     launch(&app, &db, &srv, m.id).await?;
                 }
             }
-            let port = srv.port.load(SeqCst);
-            if port == 0 {
-                return Err("Модель не запущена".into());
+            if srv.port.load(SeqCst) == 0 {
+                // unloaded after idle time: start the active model again
+                let id = db::get(&*conn(&db)?, "active_model").ok_or("Модель не запущена")?;
+                status("Загружаю модель после простоя…");
+                launch(&app, &db, &srv, &id).await?;
             }
+            let port = srv.port.load(SeqCst);
             (cloud::Backend::Local(port), srv.model.lock().map_err(err)?.clone())
         }
     };
@@ -1752,15 +1771,28 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let path = dir.join("nexus.db");
-            let conn = db::open(&path)?;
-            app.manage(Db { conn: Mutex::new(conn), path: path.display().to_string() });
+            let connection = db::open(&path)?;
+            app.manage(Db { conn: Mutex::new(connection), path: path.display().to_string() });
             app.manage(runtime::Server::default());
             app.manage(mcp::Mcp::default());
+            // Unloads an idle model to free memory; the next message starts it again from the UI.
+            let h = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    let (db, srv) = (h.state::<Db>(), h.state::<runtime::Server>());
+                    let limit = resource::Mode::parse(conn(&db).ok().and_then(|c| db::get(&c, "perf_mode")).as_deref()).idle_limit();
+                    if limit > 0 && srv.alive() && resource::idle_secs() > limit && !AGENT.running.load(SeqCst) {
+                        srv.stop();
+                        let _ = h.emit("chat-status", json!({ "chat_id": 0, "text": "Модель выгружена из памяти из-за простоя" }));
+                    }
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, doc_add, stt_status, stt_install, stt_transcribe, doc_list, doc_remove, doc_refresh, doc_search, doc_text, memory_list, memory_save, memory_delete, memory_clear, memory_enable, memory_export, chats_clear_all, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, doc_add, resource_state, stt_status, stt_install, stt_transcribe, doc_list, doc_remove, doc_refresh, doc_search, doc_text, memory_list, memory_save, memory_delete, memory_clear, memory_enable, memory_export, chats_clear_all, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())

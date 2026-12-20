@@ -6,6 +6,39 @@ import type { Provider } from "./Providers";
 
 const DEFAULT_ALLOW = "npm test\nnpm run build\ncargo test\ncargo check\npytest\npython -m pytest\ngit status\ngit diff\ngit log";
 
+type Res = { load: { cpu: number; ram_used_mb: number; ram_total_mb: number; cores: number }; mode: string; running: boolean; model: string; idle_s: number; idle_limit_s: number };
+const MODES: [string, string, string][] = [
+  ["eco", "ECO", "половина ядер процессора, контекст до 4096, модель выгружается через 5 минут простоя"],
+  ["balanced", "BALANCED", "параметры по умолчанию, выгрузка через 30 минут простоя"],
+  ["performance", "PERFORMANCE", "все ядра, модель остаётся в памяти"],
+];
+function Resources() {
+  const [r, setR] = useState<Res | null>(null);
+  useEffect(() => {
+    const t = () => void invoke<Res>("resource_state").then(setR);
+    t();
+    const i = setInterval(t, 2000);
+    return () => clearInterval(i);
+  }, []);
+  const bar = (p: number) => <div style={{ background: "#8883", borderRadius: 4, height: 8 }}><div style={{ width: `${Math.min(100, p)}%`, height: 8, borderRadius: 4, background: p > 85 ? "#c44" : "#4a8" }} /></div>;
+  if (!r) return null;
+  const ramP = (r.load.ram_used_mb / Math.max(1, r.load.ram_total_mb)) * 100;
+  return (
+    <>
+      <b>Ресурсы и режим производительности</b>
+      <small>Процессор: {r.load.cpu.toFixed(0)}% ({r.load.cores} потоков)</small>{bar(r.load.cpu)}
+      <small>Память: {(r.load.ram_used_mb / 1000).toFixed(1)} из {(r.load.ram_total_mb / 1000).toFixed(1)} ГБ</small>{bar(ramP)}
+      <small>{r.running ? `Модель в памяти: ${r.model}${r.idle_limit_s ? `, простой ${Math.floor(r.idle_s / 60)} мин из ${r.idle_limit_s / 60}` : ""}` : "Модель не загружена"}</small>
+      <label>Режим
+        <select value={r.mode} onChange={(e) => void invoke("setting_set", { key: "perf_mode", value: e.target.value }).then(() => invoke<Res>("resource_state").then(setR))}>
+          {MODES.map(([v, n, d]) => <option key={v} value={v}>{n}: {d}</option>)}
+        </select>
+      </label>
+      <small>Режим применяется при следующем запуске модели (потоки, контекст); выгрузка при простое работает сразу. Видеокарта в мониторинге не показывается.</small>
+    </>
+  );
+}
+
 function Stt() {
   const [st, setSt] = useState<{ exe: boolean; models: [string, boolean, string][] } | null>(null);
   const [msg, setMsg] = useState("");
@@ -132,6 +165,7 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
               <small>Используются голоса Windows на этом ПК, звук никуда не отправляется. Других голосов можно добавить в настройках Windows. Распознавание речи (микрофон) пока не реализовано.</small>
             </>
           )}
+          <Resources />
           <Stt />
           <label>Команды, которые автономный агент выполняет сам
             <textarea rows={4} value={v.agent_allow || DEFAULT_ALLOW} onChange={(e) => setV({ ...v, agent_allow: e.target.value })} onBlur={(e) => void put("agent_allow", e.target.value)} />
