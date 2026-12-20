@@ -5,8 +5,10 @@ mod cloud;
 mod code;
 mod computer;
 mod db;
+mod docs;
 mod hw;
 mod mcp;
+mod memory;
 mod models;
 mod plugins;
 mod projects;
@@ -175,7 +177,7 @@ fn hw_notice_take(db: State<Db>) -> Res<Option<String>> {
     Ok(n)
 }
 
-const SETTING_KEYS: &[&str] = &["default_effort", "default_length", "gpu_mode", "auto_cloud", "mcp_in_chat", "ctx_size", "agent_allow", "pc_dirs"];
+const SETTING_KEYS: &[&str] = &["default_effort", "default_length", "gpu_mode", "auto_cloud", "mcp_in_chat", "ctx_size", "agent_allow", "pc_dirs", "rag_in_chat"];
 
 #[tauri::command]
 fn setting_get(db: State<Db>, key: String) -> Res<String> {
@@ -195,6 +197,7 @@ fn setting_set(db: State<Db>, key: String, value: String) -> Res<()> {
         "mcp_in_chat" => ["0", "1"].contains(&value.as_str()),
         "agent_allow" => value.len() <= 2000,
         "pc_dirs" => value.len() <= 4000,
+        "rag_in_chat" => ["0", "1"].contains(&value.as_str()),
         "ctx_size" => ["2048", "4096", "8192", "16384", "32768"].contains(&value.as_str()),
         _ => false,
     };
@@ -784,6 +787,94 @@ async fn code_shell(db: State<'_, Db>, line: String) -> Res<String> {
     code::shell(&code_root(&db)?, &line).await
 }
 
+// ---- Documents (File Intelligence, RAG) and Memory ----
+
+fn active(db: &Db) -> Option<i64> {
+    chat::active_project(&*conn(db).ok()?)
+}
+
+/// Adds a file or a whole folder to the document index of the open project (or of "no project").
+#[tauri::command]
+async fn doc_add(db: State<'_, Db>, path: String) -> Res<(usize, Vec<String>)> {
+    let p = active(&db);
+    let c = db.path.clone();
+    // reading and parsing can take a while: a separate connection, so the app stays responsive
+    tokio::task::spawn_blocking(move || {
+        let conn = db::open(std::path::Path::new(&c)).map_err(err)?;
+        docs::index_path(&conn, std::path::Path::new(path.trim().trim_matches('"')), p)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+fn doc_list(db: State<Db>) -> Res<Vec<docs::Doc>> {
+    docs::list(&*conn(&db)?, active(&db)).map_err(err)
+}
+
+#[tauri::command]
+fn doc_remove(db: State<Db>, id: i64) -> Res<()> {
+    docs::remove(&*conn(&db)?, id).map_err(err)
+}
+
+#[tauri::command]
+async fn doc_refresh(db: State<'_, Db>) -> Res<(usize, usize)> {
+    let p = active(&db);
+    let c = db.path.clone();
+    tokio::task::spawn_blocking(move || docs::refresh(&db::open(std::path::Path::new(&c)).map_err(err)?, p)).await.map_err(err)?
+}
+
+#[tauri::command]
+fn doc_search(db: State<Db>, q: String) -> Res<Vec<docs::Hit>> {
+    docs::search(&*conn(&db)?, &q, active(&db), 8)
+}
+
+#[tauri::command]
+fn doc_text(db: State<Db>, id: i64) -> Res<String> {
+    docs::text_of(&*conn(&db)?, id)
+}
+
+#[tauri::command]
+fn memory_list(db: State<Db>) -> Res<(bool, Vec<memory::Entry>)> {
+    let c = conn(&db)?;
+    Ok((memory::on(&c), memory::list(&c).map_err(err)?))
+}
+
+#[tauri::command]
+fn memory_save(db: State<Db>, id: Option<i64>, kind: String, text: String) -> Res<()> {
+    memory::save(&*conn(&db)?, id, &kind, &text)
+}
+
+#[tauri::command]
+fn memory_delete(db: State<Db>, id: i64) -> Res<()> {
+    memory::delete(&*conn(&db)?, id).map_err(err)
+}
+
+#[tauri::command]
+fn memory_clear(db: State<Db>) -> Res<()> {
+    memory::clear(&*conn(&db)?).map_err(err)
+}
+
+/// Memory off (default) means nothing reaches the model; the entries stay until deleted.
+#[tauri::command]
+fn memory_enable(db: State<Db>, on: bool) -> Res<()> {
+    db::set(&*conn(&db)?, "memory_on", if on { "1" } else { "0" }).map_err(err)
+}
+
+#[tauri::command]
+fn memory_export(app: AppHandle, db: State<Db>) -> Res<(String, String)> {
+    let text = memory::export_md(&*conn(&db)?).map_err(err)?;
+    let path = data_dir(&app)?.join("memory-export.md");
+    std::fs::write(&path, &text).map_err(err)?;
+    Ok((path.display().to_string(), text))
+}
+
+/// "Clear history": every chat with its messages goes (projects, memory, documents stay).
+#[tauri::command]
+fn chats_clear_all(db: State<Db>) -> Res<usize> {
+    conn(&db)?.execute("DELETE FROM chats", []).map_err(err)
+}
+
 // ---- Projects ----
 
 #[tauri::command]
@@ -934,6 +1025,7 @@ fn agent_tools(with_files: bool) -> Vec<(String, Value)> {
         t("agent", "step_done", "Отметить шаг плана выполненным (index с 1)", &["index"]),
     ];
     v.extend([
+        t("docs", "search_docs", "Найти в проиндексированных документах пользователя (по словам), возвращает фрагменты с источниками", &["query"]),
         t("pc", "system_info", "Сведения о компьютере: ОС, процессор, ОЗУ, свободное место на дисках", &[]),
         t("pc", "list_dir", "Содержимое папки на компьютере (полный путь, только разрешённые папки)", &["path"]),
         t("pc", "find_files", "Найти файлы и папки по части имени внутри папки", &["path", "name"]),
@@ -961,6 +1053,14 @@ async fn agent_own_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: Option<&
     use agent::Kind;
     let s = |k: &str| args[k].as_str().unwrap_or("").to_string();
     let ask = |kind: Kind, allowed: bool| agent::needs_ask(level, kind, allowed);
+    if tool == "search_docs" {
+        if ask(Kind::Read, true) && !mcp.ask(app, "Агент", tool, args).await {
+            return Err("Отклонено пользователем".into());
+        }
+        let c = conn(db)?;
+        let hits = docs::search(&c, &s("query"), chat::active_project(&c), 5)?;
+        return Ok(if hits.is_empty() { "Ничего не найдено".to_string() } else { hits.iter().map(|h| format!("{} (фрагмент {}):\n{}", h.name, h.n, h.text.chars().take(700).collect::<String>())).collect::<Vec<_>>().join("\n---\n") });
+    }
     if matches!(tool, "system_info" | "list_dir" | "find_files" | "make_dir" | "move_item" | "copy_item" | "trash_item" | "backup" | "open_item") {
         return agent_pc_tool(app, db, mcp, level, tool, args).await;
     }
@@ -1488,7 +1588,24 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
         let c = conn(&db)?;
         chat::project_of(&c, chat_id).map_err(err)?.map(|p| projects::context(&c, p)).filter(|t| !t.is_empty())
     };
-    let mut parts: Vec<String> = persona.into_iter().chain(project_ctx).collect();
+    // long-term memory (only if switched on) and fragments of the project's documents (only if switched on)
+    let (mem_ctx, hits) = {
+        let c = conn(&db)?;
+        let hits = if db::get(&c, "rag_in_chat").as_deref() == Some("1") {
+            docs::search(&c, &text, chat::project_of(&c, chat_id).map_err(err)?, 4).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        (memory::context(&c), hits)
+    };
+    let rag_ctx = (!hits.is_empty()).then(|| {
+        let mut t = String::from("Фрагменты из документов пользователя. Отвечай по ним и указывай номер источника в квадратных скобках, например [1]. Если в них нет ответа, так и скажи.\n");
+        for (i, h) in hits.iter().enumerate() {
+            t.push_str(&format!("[{}] {} (фрагмент {}):\n{}\n", i + 1, h.name, h.n, h.text.chars().take(900).collect::<String>()));
+        }
+        t
+    });
+    let mut parts: Vec<String> = persona.into_iter().chain(project_ctx).chain((!mem_ctx.is_empty()).then_some(mem_ctx)).chain(rag_ctx).collect();
     parts.extend(len_sys.map(str::to_string));
     if !skills.is_empty() {
         parts.push(plugins::skill_prompt(&skills));
@@ -1504,7 +1621,7 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
     for round in 0..4 {
         // (token count, first token time, last token time)
         let timing = Mutex::new((0u32, None::<std::time::Instant>, None::<std::time::Instant>));
-        let (out, fail) = orchestrate(&backend, &history, opts.effort, sys_text.as_deref(), max_tokens, &srv.stop_flag, &status, |t| {
+        let (mut out, fail) = orchestrate(&backend, &history, opts.effort, sys_text.as_deref(), max_tokens, &srv.stop_flag, &status, |t| {
             if let Ok(mut g) = timing.lock() {
                 let now = std::time::Instant::now();
                 g.0 += 1;
@@ -1514,6 +1631,14 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
             let _ = app.emit("chat-token", json!({ "chat_id": chat_id, "token": t }));
         })
         .await;
+        let call = if failure.is_none() && round < 3 && !srv.stop_flag.load(SeqCst) { mcp::parse_tool_call(&out) } else { None };
+        // the sources go under the final answer
+        if call.is_none() && !hits.is_empty() && !out.is_empty() && failure.is_none() {
+            let src: String = hits.iter().enumerate().map(|(i, h)| format!("\n[{}] {}, фрагмент {}", i + 1, h.name, h.n)).collect();
+            let tail = format!("\n\nИсточники:{src}");
+            let _ = app.emit("chat-token", json!({ "chat_id": chat_id, "token": tail }));
+            out.push_str(&tail);
+        }
         {
             let c = conn(&db)?;
             if !out.is_empty() {
@@ -1541,7 +1666,6 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
             }
         }
         failure = fail;
-        let call = if failure.is_none() && round < 3 && !srv.stop_flag.load(SeqCst) { mcp::parse_tool_call(&out) } else { None };
         let Some((sname, tname, args)) = call else { break };
         let result = match tools.iter().find(|(n, _, t)| *n == sname && t["name"] == tname) {
             Some((n, src, t)) => {
@@ -1582,7 +1706,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, doc_add, doc_list, doc_remove, doc_refresh, doc_search, doc_text, memory_list, memory_save, memory_delete, memory_clear, memory_enable, memory_export, chats_clear_all, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())

@@ -11,6 +11,8 @@ import Plugins, { Plugin } from "./Plugins";
 import Benchmark from "./Benchmark";
 import Agent, { AgentPanel } from "./Agent";
 import Projects from "./Projects";
+import Documents, { DocsPanel } from "./Documents";
+import Memory from "./Memory";
 import Preview from "./Preview";
 import CodeWorkspace, { Diff, Term } from "./CodeWorkspace";
 
@@ -43,9 +45,11 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const [showCode, setShowCode] = useState(false);
   const [showAgent, setShowAgent] = useState(false);
   const [showProj, setShowProj] = useState(false);
+  const [showDocs, setShowDocs] = useState(false);
+  const [showMem, setShowMem] = useState(false);
   const [projects, setProjects] = useState<{ id: number; name: string }[]>([]);
   const [project, setProject] = useState<number | null>(null);
-  const [split, setSplit] = useState<"none" | "code" | "terminal" | "agent" | "preview">("none");
+  const [split, setSplit] = useState<"none" | "code" | "terminal" | "agent" | "preview" | "docs">("none");
   const [paneW, setPaneW] = useState(560);
   const [personas, setPersonas] = useState<Plugin[]>([]);
   const [pendingPersona, setPendingPersona] = useState<number | null>(null);
@@ -268,6 +272,8 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         </div>
         <button onClick={() => setShowSet(true)}>Настройки</button>
         <button onClick={() => setShowModels(true)}>Модели</button>
+        <button onClick={() => setShowDocs(true)}>Документы</button>
+        <button onClick={() => setShowMem(true)}>Память</button>
         <button onClick={() => setShowAgent(true)}>Автономный агент</button>
         <button onClick={() => setShowCode(true)}>Программирование</button>
         <button onClick={() => setShowBench(true)}>Бенчмарк моделей</button>
@@ -312,6 +318,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
             <option value="terminal">Чат + терминал</option>
             <option value="agent">Чат + агент и журнал</option>
             <option value="preview">Чат + предпросмотр сайта</option>
+            <option value="docs">Чат + документы</option>
           </select>
           {active !== null && <button onClick={() => void exportChat()}>Экспорт</button>}
           <span>
@@ -373,12 +380,15 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
             {split === "terminal" && <Term />}
             {split === "agent" && <AgentPanel />}
             {split === "preview" && <Preview />}
+            {split === "docs" && <DocsPanel inline />}
           </div>
         </>
       )}
       </div>
       {showProj && <Projects onClose={() => { setShowProj(false); void loadProjects(); void loadChats(); }} />}
       {showSet && <Settings theme={theme} setTheme={setTheme} onClose={() => { setShowSet(false); void loadDefaults(); }} />}
+      {showDocs && <Documents onClose={() => setShowDocs(false)} />}
+      {showMem && <Memory onClose={() => setShowMem(false)} onCleared={() => { setActive(null); void loadChats(); }} />}
       {showAgent && <Agent onClose={() => setShowAgent(false)} />}
       {showCode && <CodeWorkspace dark={document.documentElement.dataset.theme === "dark" || (document.documentElement.dataset.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches)} onClose={() => setShowCode(false)} />}
       {showBench && <Benchmark onClose={() => setShowBench(false)} />}

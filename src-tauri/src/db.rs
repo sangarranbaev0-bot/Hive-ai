@@ -152,6 +152,24 @@ const MIGRATIONS: &[&str] = &[
         ok INTEGER NOT NULL,
         result TEXT NOT NULL
      );",
+    "CREATE TABLE docs (
+        id INTEGER PRIMARY KEY,
+        project_id INTEGER,
+        path TEXT NOT NULL,
+        name TEXT NOT NULL,
+        mtime INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        n_chunks INTEGER NOT NULL DEFAULT 0,
+        indexed INTEGER NOT NULL,
+        error TEXT
+     );
+     CREATE VIRTUAL TABLE chunks USING fts5(text, doc_id UNINDEXED, n UNINDEXED, tokenize = 'unicode61 remove_diacritics 2');
+     CREATE TABLE memory (
+        id INTEGER PRIMARY KEY,
+        kind TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created INTEGER NOT NULL
+     );",
 ];
 
 #[derive(Serialize)]
