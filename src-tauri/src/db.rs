@@ -85,6 +85,25 @@ const MIGRATIONS: &[&str] = &[
         auth_prefix TEXT NOT NULL DEFAULT ''
      );
      ALTER TABLE chats ADD COLUMN persona INTEGER REFERENCES plugins(id) ON DELETE SET NULL;",
+    "CREATE TABLE bench (
+        id INTEGER PRIMARY KEY,
+        run_id INTEGER NOT NULL,
+        ts INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        target TEXT NOT NULL,
+        label TEXT NOT NULL,
+        need_gb REAL,
+        category TEXT NOT NULL,
+        task TEXT NOT NULL,
+        passed INTEGER NOT NULL,
+        ttft_ms INTEGER,
+        total_ms INTEGER NOT NULL,
+        tokens INTEGER NOT NULL,
+        tps REAL,
+        cost REAL NOT NULL DEFAULT 0,
+        ram_mb INTEGER,
+        error TEXT
+     );",
 ];
 
 #[derive(Serialize)]

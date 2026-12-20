@@ -172,3 +172,9 @@ pub fn total_ram_gb() -> f64 {
     sys.refresh_memory();
     sys.total_memory() as f64 / 1e9
 }
+/// RAM in use by the whole system, MB.
+pub fn used_ram_mb() -> i64 {
+    let mut sys = System::new();
+    sys.refresh_memory();
+    (sys.used_memory() / 1_000_000) as i64
+}

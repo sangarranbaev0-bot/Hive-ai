@@ -1,3 +1,4 @@
+mod benchmark;
 mod chat;
 mod cloud;
 mod db;
@@ -704,6 +705,151 @@ fn usable(c: &rusqlite::Connection, p: &providers::Provider) -> Res<()> {
     Ok(())
 }
 
+static BENCH_STOP: AtomicBool = AtomicBool::new(false);
+
+#[derive(serde::Serialize)]
+struct BenchTarget {
+    id: String,
+    label: String,
+    kind: &'static str,
+    note: String,
+}
+
+/// What can be tested right now: installed local models and enabled providers with data-sending consent.
+#[tauri::command]
+fn bench_targets(app: AppHandle, db: State<Db>) -> Res<Vec<BenchTarget>> {
+    let mut v: Vec<BenchTarget> = installed_ids(&data_dir(&app)?)
+        .into_iter()
+        .map(|m| BenchTarget { id: format!("local:{}", m.id), label: m.name.to_string(), kind: "local", note: "на этом ПК, бесплатно".into() })
+        .collect();
+    let c = conn(&db)?;
+    for p in providers::list(&c).map_err(err)? {
+        let note = match usable(&c, &p) {
+            Ok(()) => format!("облако, {}: тест отправит провайдеру ~{} фиксированных коротких заданий (за ваш счёт)", p.name, benchmark::tasks().len()),
+            Err(e) => format!("недоступно: {e}"),
+        };
+        v.push(BenchTarget { id: format!("cloud:{}", p.id), label: format!("{} · {}", p.name, p.model), kind: "cloud", note });
+    }
+    Ok(v)
+}
+
+#[tauri::command]
+fn bench_history(db: State<Db>) -> Res<(Vec<benchmark::Summary>, Vec<benchmark::Rec>)> {
+    let h = benchmark::history(&*conn(&db)?).map_err(err)?;
+    let r = benchmark::recommend(&h);
+    Ok((h, r))
+}
+
+#[tauri::command]
+fn bench_clear(db: State<Db>) -> Res<()> {
+    benchmark::clear(&*conn(&db)?).map_err(err)
+}
+
+#[tauri::command]
+fn bench_stop() {
+    BENCH_STOP.store(true, SeqCst);
+}
+
+/// Runs the fixed task set on each chosen model, one after another, under the same conditions
+/// (temperature 0, 300 tokens at most). Started only by the user. The model that was running is restored at the end.
+#[tauri::command]
+async fn bench_run(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>, targets: Vec<String>) -> Res<()> {
+    BENCH_STOP.store(false, SeqCst);
+    let say = |t: &str| {
+        let _ = app.emit("bench-progress", json!({ "text": t }));
+    };
+    let tasks = benchmark::tasks();
+    let run_id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(err)?.as_secs() as i64;
+    let before = srv.model_id.lock().map_err(err)?.clone();
+    let was_alive = srv.alive();
+    for (ti, t) in targets.iter().enumerate() {
+        if BENCH_STOP.load(SeqCst) {
+            break;
+        }
+        let (kind, id) = t.split_once(':').ok_or("Неверная цель теста")?;
+        let (backend, label, need_gb, provider) = if kind == "local" {
+            let m = models::find(id).ok_or("Модель не найдена")?;
+            if srv.model_id.lock().map_err(err)?.as_str() != id || !srv.alive() {
+                say(&format!("[{}/{}] Запускаю {}…", ti + 1, targets.len(), m.name));
+                launch(&app, &db, &srv, id).await?;
+            }
+            (cloud::Backend::Local(srv.port.load(SeqCst)), m.name.to_string(), Some(m.ram_gb as f64), None)
+        } else {
+            let p = {
+                let c = conn(&db)?;
+                let p = providers::get(&c, id.parse().map_err(err)?).map_err(err)?;
+                usable(&c, &p)?;
+                p
+            };
+            (cloud::Backend::Cloud(p.clone(), secrets::get(p.id)), format!("{} · {}", p.name, p.model), None, Some(p))
+        };
+        for (i, task) in tasks.iter().enumerate() {
+            if BENCH_STOP.load(SeqCst) {
+                break;
+            }
+            say(&format!("[{}/{}] {label}: задание {} из {}", ti + 1, targets.len(), i + 1, tasks.len()));
+            let o = cloud::Opts { system: None, max_tokens: Some(300), temperature: 0.0 };
+            let history = vec![json!({ "role": "user", "content": task.prompt })];
+            let timing = Mutex::new((0i64, None::<std::time::Instant>, None::<std::time::Instant>));
+            let start = std::time::Instant::now();
+            let (out, fail) = backend
+                .stream(&history, &o, &BENCH_STOP, |_| {
+                    if let Ok(mut g) = timing.lock() {
+                        let now = std::time::Instant::now();
+                        g.0 += 1;
+                        g.1.get_or_insert(now);
+                        g.2 = Some(now);
+                    }
+                })
+                .await;
+            let total_ms = start.elapsed().as_millis() as i64;
+            let (n, first, last) = timing.lock().map(|g| *g).unwrap_or_default();
+            // Short answers say nothing about speed: tokens per second only from streams of 8+ tokens.
+            let tps = match (first, last) {
+                (Some(a), Some(b)) if n >= 8 && b.duration_since(a).as_secs_f64() > 0.2 => Some((n - 1) as f64 / b.duration_since(a).as_secs_f64()),
+                _ => None,
+            };
+            let tin = providers::est_tokens(task.prompt);
+            let tout = providers::est_tokens(&out);
+            let cost = provider.as_ref().map_or(0.0, |p| (tin as f64 * p.price_in + tout as f64 * p.price_out) / 1e6);
+            let row = benchmark::Row {
+                run_id,
+                ts: run_id,
+                kind: kind.to_string(),
+                target: t.clone(),
+                label: label.clone(),
+                need_gb,
+                category: task.category.to_string(),
+                task: task.id.to_string(),
+                passed: fail.is_none() && benchmark::grade(task, &out),
+                ttft_ms: first.map(|f| f.duration_since(start).as_millis() as i64),
+                total_ms,
+                tokens: n,
+                tps,
+                cost,
+                ram_mb: (kind == "local").then(hw::used_ram_mb),
+                error: fail.clone(),
+            };
+            {
+                let c = conn(&db)?;
+                benchmark::add(&c, &row).map_err(err)?;
+                if let Some(p) = &provider {
+                    let _ = providers::add_usage(&c, p, tin, tout);
+                }
+            }
+            if fail.is_some() {
+                break; // a broken key or a dead server will not fix itself on the next task
+            }
+        }
+    }
+    if !before.is_empty() && was_alive && srv.model_id.lock().map_err(err)?.as_str() != before {
+        say("Возвращаю прежнюю модель…");
+        launch(&app, &db, &srv, &before).await?;
+    }
+    say(if BENCH_STOP.load(SeqCst) { "Остановлено" } else { "Готово" });
+    Ok(())
+}
+
 #[tauri::command]
 async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>, mcp: State<'_, mcp::Mcp>, chat_id: i64, text: String) -> Res<()> {
     let status = |s: &str| {
@@ -895,7 +1041,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, chat_truncate, chat_context, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())
