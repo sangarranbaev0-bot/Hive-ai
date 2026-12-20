@@ -1397,7 +1397,7 @@ async fn agent_own_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: Option<&
             if ask(Kind::Command, agent::command_allowed(&cmd, &allow)) && !mcp.ask(app, "Агент", "Выполнить команду", &json!({ "command": cmd })).await {
                 return Err("Команда отклонена пользователем".into());
             }
-            code::shell(root, &cmd).await
+            code::agent_shell(root, &cmd, 60).await
         }
         _ => Err(format!("Нет инструмента {tool}")),
     }

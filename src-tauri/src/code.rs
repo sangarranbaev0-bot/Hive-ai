@@ -272,6 +272,60 @@ pub async fn shell(root: &Path, line: &str) -> Result<String, String> {
     exec(root, c, 60).await
 }
 
+/// Environment variables the agent's programs may see; everything else (API keys, tokens in the user's environment) is dropped.
+const KEEP_ENV: &[&str] = &[
+    "PATH", "PATHEXT", "SystemRoot", "SYSTEMROOT", "windir", "ComSpec", "COMSPEC", "SystemDrive", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+    "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "HOMEDRIVE", "HOMEPATH", "USERNAME", "USER", "LANG", "LC_ALL", "TERM", "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+];
+
+/// Kills a process and everything it started (a plain kill leaves the children of cmd.exe / sh running).
+fn kill_tree(pid: u32) {
+    #[cfg(windows)]
+    let _ = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).creation_flags(0x0800_0000).status()
+    };
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("pkill").args(["-KILL", "-P", &pid.to_string()]).status();
+        let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+    }
+}
+
+/// The agent's command line: the terminal's shell, but with a scrubbed environment, no input and the whole process tree
+/// stopped on timeout. Not a sandbox: the program still runs with the user's rights and can reach the network and the disk.
+pub async fn agent_shell(root: &Path, line: &str, secs: u64) -> Result<String, String> {
+    #[cfg(windows)]
+    let (mut c, flag) = (tokio::process::Command::new("cmd"), "/C");
+    #[cfg(not(windows))]
+    let (mut c, flag) = (tokio::process::Command::new("sh"), "-c");
+    c.args([flag, line]).env_clear().current_dir(root).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    for k in KEEP_ENV {
+        if let Ok(v) = std::env::var(k) {
+            c.env(k, v);
+        }
+    }
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000);
+    let child = c.spawn().map_err(|e| format!("Не удалось запустить: {e}"))?;
+    let pid = child.id().unwrap_or(0);
+    let out = match tokio::time::timeout(Duration::from_secs(secs), child.wait_with_output()).await {
+        Ok(r) => r.map_err(|e| format!("Не удалось запустить: {e}"))?,
+        Err(_) => {
+            if pid != 0 {
+                kill_tree(pid);
+            }
+            return Err(format!("Команда не завершилась за {secs} с и остановлена вместе с дочерними процессами"));
+        }
+    };
+    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    if text.len() > MAX_OUT {
+        text = format!("{}\n[вывод обрезан]", text.chars().take(MAX_OUT).collect::<String>());
+    }
+    Ok(format!("{text}\n[код выхода: {}]", out.status.code().map_or("?".into(), |c| c.to_string())))
+}
+
 /// Git with a fixed set of operations; arguments are never taken from the caller except the commit message.
 pub async fn git(root: &Path, op: &str, msg: &str) -> Result<String, String> {
     let run = |args: &[&str]| {
@@ -370,5 +424,18 @@ mod tests {
             assert!(o.contains("f.txt") && o.contains("err") && o.contains("[код выхода: 3]"), "{o}");
         }
         assert!(git(&root, "rm -rf", "").await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agent_commands_get_a_clean_environment_and_die_with_their_children() {
+        let root = tmp("agent");
+        std::env::set_var("HIVE_TEST_SECRET", "s3cret");
+        let o = agent_shell(&root, "echo [$HIVE_TEST_SECRET] [$PATH]", 10).await.unwrap();
+        assert!(o.contains("[]") && !o.contains("s3cret") && !o.contains("[]  "), "{o}");
+        assert!(!o.contains("[] []"), "PATH must stay: {o}");
+        let t = std::time::Instant::now();
+        let e = agent_shell(&root, "sleep 30 & sleep 30", 1).await.unwrap_err();
+        assert!(e.contains("остановлена") && t.elapsed().as_secs() < 5, "{e}");
     }
 }
