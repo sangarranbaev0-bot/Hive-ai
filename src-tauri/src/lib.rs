@@ -446,7 +446,70 @@ async fn orchestrate(
 
 #[tauri::command]
 fn mcp_list(db: State<Db>) -> Res<Vec<mcp::Server>> {
-    mcp::list(&*conn(&db)?).map_err(err)
+    let mut v = mcp::list(&*conn(&db)?).map_err(err)?;
+    v.iter_mut().for_each(|s| s.signed_in = s.transport == "http" && mcp::load_tokens(s.id).is_some());
+    Ok(v)
+}
+
+/// Is the program a preset needs (npx, uvx) installed?
+#[tauri::command]
+fn mcp_prereq(command: String) -> bool {
+    mcp::command_exists(&command)
+}
+
+fn open_url(u: &str) {
+    #[cfg(windows)]
+    let mut c = std::process::Command::new("rundll32");
+    #[cfg(windows)]
+    c.args(["url.dll,FileProtocolHandler", u]);
+    #[cfg(not(windows))]
+    let mut c = std::process::Command::new("xdg-open");
+    #[cfg(not(windows))]
+    c.arg(u);
+    let _ = hw::quiet(&mut c).spawn();
+}
+
+/// OAuth sign-in to an HTTP MCP server: opens the browser and waits up to five minutes.
+#[tauri::command]
+async fn mcp_login(db: State<'_, Db>, mcp: State<'_, mcp::Mcp>, id: i64) -> Res<()> {
+    let s = mcp::get(&*conn(&db)?, id).map_err(err)?;
+    if s.transport != "http" {
+        return Err("Вход нужен только для HTTP-серверов".into());
+    }
+    mcp::login_and_store(&s, open_url).await?;
+    mcp.drop_client(id);
+    Ok(())
+}
+
+#[tauri::command]
+fn mcp_logout(mcp: State<mcp::Mcp>, id: i64) {
+    mcp::forget_tokens(id);
+    mcp.drop_client(id);
+}
+
+async fn client_of(db: &Db, mcp: &mcp::Mcp, id: i64) -> Res<std::sync::Arc<mcp::Client>> {
+    let s = mcp::get(&*conn(db)?, id).map_err(err)?;
+    mcp.client(&s).await
+}
+
+#[tauri::command]
+async fn mcp_resources(db: State<'_, Db>, mcp: State<'_, mcp::Mcp>, id: i64) -> Res<Vec<Value>> {
+    client_of(&db, &mcp, id).await?.resources().await
+}
+
+#[tauri::command]
+async fn mcp_read(db: State<'_, Db>, mcp: State<'_, mcp::Mcp>, id: i64, uri: String) -> Res<String> {
+    client_of(&db, &mcp, id).await?.read_resource(&uri).await
+}
+
+#[tauri::command]
+async fn mcp_prompts(db: State<'_, Db>, mcp: State<'_, mcp::Mcp>, id: i64) -> Res<Vec<Value>> {
+    client_of(&db, &mcp, id).await?.prompts().await
+}
+
+#[tauri::command]
+async fn mcp_prompt(db: State<'_, Db>, mcp: State<'_, mcp::Mcp>, id: i64, name: String, args: Value) -> Res<String> {
+    client_of(&db, &mcp, id).await?.get_prompt(&name, args).await
 }
 
 #[tauri::command]
@@ -459,6 +522,7 @@ fn mcp_save(db: State<Db>, mcp: State<mcp::Mcp>, server: mcp::Server) -> Res<i64
 #[tauri::command]
 fn mcp_delete(db: State<Db>, mcp: State<mcp::Mcp>, id: i64) -> Res<()> {
     mcp.drop_client(id);
+    mcp::forget_tokens(id);
     mcp::delete(&*conn(&db)?, id).map_err(err)
 }
 
@@ -704,7 +768,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())

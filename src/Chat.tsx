@@ -246,7 +246,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         </div>
       </section>
       {showSet && <Settings theme={theme} setTheme={setTheme} onClose={() => { setShowSet(false); void loadDefaults(); }} />}
-      {showMcp && <Mcp onClose={() => setShowMcp(false)} />}
+      {showMcp && <Mcp onClose={() => setShowMcp(false)} onInsert={(t) => setInput((i) => (i ? i + "\n\n" : "") + t)} />}
       {ask && (
         <div className="modal">
           <div className="dialog">
