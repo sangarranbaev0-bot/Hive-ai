@@ -176,7 +176,7 @@ export function AgentPanel({ onChanged }: { onChanged?: () => void }) {
           {lastRun !== null && <button onClick={() => void undo(lastRun)} title="Отменить изменения файлов выбранного запуска">Отменить изменения</button>}
         </div>
       )}
-      {game && !busy && pv > 0 && (
+      {!busy && (game ? pv > 0 : log.some((l) => l.kind === "tool" && l.text.includes("index.html"))) && (
         <div style={{ height: 420, display: "flex", flexDirection: "column" }}>
           <Preview key={pv} />
         </div>
