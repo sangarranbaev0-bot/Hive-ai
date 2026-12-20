@@ -211,8 +211,8 @@ async fn load(source: &str) -> Result<(String, Option<String>), String> {
             let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
             let mut best: Option<usize> = None;
             for i in 0..z.len() {
-                let n = z.by_index(i).map_err(|e| e.to_string())?.name().to_string();
-                if n.ends_with("SKILL.md") && best.map_or(true, |b| n.len() < z.name_for_index(b).map_or(usize::MAX, str::len)) {
+                let n = z.by_index(i).map_err(|e| e.to_string())?.name().map(|c| c.into_owned()).unwrap_or_default();
+                if n.ends_with("SKILL.md") && best.map_or(true, |b| n.len() < z.name_for_index(b).and_then(|r| r.ok()).map_or(usize::MAX, |n| n.len())) {
                     best = Some(i);
                 }
             }

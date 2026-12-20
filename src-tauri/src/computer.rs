@@ -390,7 +390,7 @@ mod tests {
         assert!(r.contains("1 файл"));
         assert!(backup(&a, &p("new"), &p("new.zip")).is_err(), "no overwrite");
         let z = zip::ZipArchive::new(std::fs::File::open(d.join("new.zip")).unwrap()).unwrap();
-        assert_eq!(z.file_names().collect::<Vec<_>>(), vec!["a2.txt"]);
+        assert_eq!(z.file_names().filter_map(|n| n.ok()).collect::<Vec<_>>(), vec!["a2.txt"]);
     }
 
     #[test]

@@ -106,7 +106,7 @@ fn docx(path: &Path) -> Result<String, String> {
 
 fn pptx(path: &Path) -> Result<String, String> {
     let mut z = zip::ZipArchive::new(std::fs::File::open(path).map_err(|e| e.to_string())?).map_err(|_| "Не похоже на файл PPTX")?;
-    let mut names: Vec<String> = z.file_names().filter(|n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml")).map(String::from).collect();
+    let mut names: Vec<String> = z.file_names().filter_map(|n| n.ok()).filter(|n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml")).map(|n| n.into_owned()).collect();
     names.sort_by_key(|n| n.trim_start_matches("ppt/slides/slide").trim_end_matches(".xml").parse::<u32>().unwrap_or(0));
     let mut out = String::new();
     for (i, n) in names.iter().enumerate() {
@@ -120,7 +120,7 @@ fn xlsx(path: &Path) -> Result<String, String> {
     let mut z = zip::ZipArchive::new(std::fs::File::open(path).map_err(|e| e.to_string())?).map_err(|_| "Не похоже на файл XLSX")?;
     let shared: Vec<String> = zip_part(&mut z, "xl/sharedStrings.xml").map_or(vec![], |x| x.split("<si>").skip(1).map(|si| xml_text(si, "t", "si")).map(|t| t.trim_end_matches('\n').to_string()).collect());
     let names: Vec<String> = zip_part(&mut z, "xl/workbook.xml").map_or(vec![], |w| w.split("<sheet ").skip(1).filter_map(|t| attr(t, "name").map(unescape)).collect());
-    let mut parts: Vec<String> = z.file_names().filter(|n| n.starts_with("xl/worksheets/sheet") && n.ends_with(".xml")).map(String::from).collect();
+    let mut parts: Vec<String> = z.file_names().filter_map(|n| n.ok()).filter(|n| n.starts_with("xl/worksheets/sheet") && n.ends_with(".xml")).map(|n| n.into_owned()).collect();
     parts.sort_by_key(|n| n.trim_start_matches("xl/worksheets/sheet").trim_end_matches(".xml").parse::<u32>().unwrap_or(0));
     let mut out = String::new();
     for (si, part) in parts.iter().enumerate() {
