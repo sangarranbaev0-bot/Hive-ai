@@ -441,5 +441,7 @@ export const EN: Record<string, string> = {
  "Введите название": "Enter a name",
  "Закрепить": "Pin",
  "Больше": "More",
- "Ещё": "More"
+ "Ещё": "More",
+ "Хороший ответ": "Good answer",
+ "Плохой ответ": "Bad answer"
 };

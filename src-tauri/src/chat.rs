@@ -20,6 +20,7 @@ pub struct Msg {
     pub role: String,
     pub content: String,
     pub model: Option<String>,
+    pub rating: i64,
 }
 
 type R<T> = rusqlite::Result<T>;
@@ -119,14 +120,21 @@ pub fn provider_of(c: &Connection, id: i64) -> R<Option<i64>> {
     c.query_row("SELECT provider_id FROM chats WHERE id = ?1", [id], |r| r.get(0))
 }
 
+/// 1 = good, -1 = bad, 0 = none; pressing the same rating again clears it.
+pub fn rate(c: &Connection, msg: i64, rating: i64) -> R<i64> {
+    let new = if c.query_row("SELECT rating FROM messages WHERE id = ?1", [msg], |r| r.get::<_, i64>(0))? == rating { 0 } else { rating.clamp(-1, 1) };
+    c.execute("UPDATE messages SET rating = ?1 WHERE id = ?2", params![new, msg])?;
+    Ok(new)
+}
+
 pub fn delete(c: &Connection, id: i64) -> R<()> {
     c.execute("DELETE FROM chats WHERE id = ?1", [id]).map(|_| ())
 }
 
 pub fn messages(c: &Connection, chat: i64) -> R<Vec<Msg>> {
-    let mut s = c.prepare("SELECT id, role, content, model FROM messages WHERE chat_id = ?1 ORDER BY id")?;
+    let mut s = c.prepare("SELECT id, role, content, model, rating FROM messages WHERE chat_id = ?1 ORDER BY id")?;
     let rows = s.query_map([chat], |r| {
-        Ok(Msg { id: r.get(0)?, role: r.get(1)?, content: r.get(2)?, model: r.get(3)? })
+        Ok(Msg { id: r.get(0)?, role: r.get(1)?, content: r.get(2)?, model: r.get(3)?, rating: r.get(4)? })
     })?;
     rows.collect()
 }
@@ -380,6 +388,18 @@ mod tests {
         c.execute("INSERT INTO chats(id, title) VALUES (901, 'привет, мир')", []).unwrap();
         assert_eq!(set_ai_title(&c, 901, "привет, мир", "Приветствие").unwrap(), 1);
         assert_eq!(set_ai_title(&c, 901, "привет, мир", "Другое").unwrap(), 0, "already replaced or renamed");
+    }
+
+    #[test]
+    fn rating_toggles() {
+        let c = crate::db::open(&std::env::temp_dir().join(format!("nexus-rate-{}.db", std::process::id()))).unwrap();
+        c.execute("INSERT INTO chats(id, title) VALUES (950, 'x')", []).unwrap();
+        add(&c, 950, "assistant", "ответ", None).unwrap();
+        let id = messages(&c, 950).unwrap()[0].id;
+        assert_eq!(rate(&c, id, 1).unwrap(), 1);
+        assert_eq!(rate(&c, id, 1).unwrap(), 0, "same rating again clears it");
+        assert_eq!(rate(&c, id, -1).unwrap(), -1);
+        assert_eq!(messages(&c, 950).unwrap()[0].rating, -1);
     }
 
     #[test]

@@ -24,7 +24,7 @@ const Diff = lazy(() => import("./CodeWorkspace").then((m) => ({ default: m.Diff
 type ChatItem = { id: number; title: string; provider_id: number | null; effort: number; length: string; auto_model: boolean; persona: number | null; favorite: boolean; created: number };
 const EFFORT = ["1 · Быстро", "2 · Лёгкий", "3 · Обычный", "4 · С планом", "5 · Глубокий (план + проверка)"];
 const LENGTH: [string, string][] = [["short", "Кратко"], ["standard", "Обычно"], ["detailed", "Подробно"], ["max", "Максимально"]];
-type Msg = { id: number; role: string; content: string; model: string | null };
+type Msg = { id: number; role: string; content: string; model: string | null; rating?: number };
 
 const DAY = 86400;
 function groupOf(c: ChatItem, now: number): string {
@@ -480,6 +480,10 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
                   {m.role === "user" && <button onClick={() => void edit(m)}>Изменить</button>}
                   {m.role === "assistant" && i === msgs.length - 1 && <button onClick={() => void regenerate(i)}>Повторить</button>}
                   <button onClick={() => void navigator.clipboard?.writeText(m.content)}>Копировать</button>
+                  {m.role === "assistant" && (["1", "-1"] as const).map((r) => (
+                    <button key={r} className={m.rating === Number(r) ? "rated" : ""} aria-pressed={m.rating === Number(r)} aria-label={r === "1" ? "Хороший ответ" : "Плохой ответ"} title={r === "1" ? "Хороший ответ" : "Плохой ответ"}
+                      onClick={() => void invoke<number>("msg_rate", { id: m.id, rating: Number(r) }).then((v) => setMsgs((all) => all.map((x) => (x.id === m.id ? { ...x, rating: v } : x))))}>{r === "1" ? "👍" : "👎"}</button>
+                  ))}
                   {m.role === "assistant" && i === msgs.length - 1 && speed && <small className="speed" title="Приблизительно: считается по числу частей ответа">{speed}</small>}
                   {m.role === "assistant" && canSpeak() && (speaking === i
                     ? <button onClick={() => { stopSpeaking(); setSpeaking(null); }}>Стоп</button>

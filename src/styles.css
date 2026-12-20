@@ -1,12 +1,12 @@
 :root {
   color-scheme: light;
-  --bg: #ffffff; --side: #f7f7f8; --panel: #f4f4f5; --bubble: #f0f0f2; --fg: #1a1a1a; --muted: #6b6b70; --accent: #2f6fed; --line: #e4e4e7;
+  --bg: #ffffff; --side: #f7f7f8; --panel: #f4f4f5; --bubble: #f0f0f2; --fg: #1a1a1a; --muted: #6b6b70; --accent: #2f6fed; --line: #e4e4e7; --link: #2f6fed; --err: #b02a1f; --ok: #2b7a52; --bad: #b5413f;
   font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) { color-scheme: dark; --bg: #212121; --side: #171717; --panel: #2a2a2a; --bubble: #303030; --fg: #ececec; --muted: #9b9ba1; --line: #343434; }
+  :root:not([data-theme="light"]) { color-scheme: dark; --bg: #212121; --side: #171717; --panel: #2a2a2a; --bubble: #303030; --fg: #ececec; --muted: #9b9ba1; --line: #343434; --link: #6c9bff; --err: #ff7b6b; --ok: #4cc38a; --bad: #e8736f; }
 }
-:root[data-theme="dark"] { color-scheme: dark; --bg: #212121; --side: #171717; --panel: #2a2a2a; --bubble: #303030; --fg: #ececec; --muted: #9b9ba1; --line: #343434; }
+:root[data-theme="dark"] { color-scheme: dark; --bg: #212121; --side: #171717; --panel: #2a2a2a; --bubble: #303030; --fg: #ececec; --muted: #9b9ba1; --line: #343434; --link: #6c9bff; --err: #ff7b6b; --ok: #4cc38a; --bad: #e8736f; }
 
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg); }
@@ -14,11 +14,11 @@ button, select, textarea { font: inherit; color: inherit; }
 button { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 8px 14px; cursor: pointer; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button:disabled { opacity: 0.5; cursor: default; }
-.err { color: #c0392b; padding: 8px 16px; }
+.err { color: var(--err); padding: 8px 16px; }
 .center { min-height: 100vh; display: grid; place-content: center; color: var(--muted); }
 
 .onboard { max-width: 640px; margin: 0 auto; padding: 32px 16px; display: grid; gap: 14px; }
-.onboard h1 { margin: 0; color: var(--accent); letter-spacing: 0.04em; }
+.onboard h1 { margin: 0; color: var(--link); letter-spacing: 0.04em; }
 .onboard h2 { margin: 0; font-weight: 500; color: var(--muted); }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; display: grid; gap: 6px; font-size: 14px; }
 .opt { display: flex; gap: 8px; align-items: flex-start; }
@@ -81,7 +81,7 @@ table.bench{border-collapse:collapse;font-size:12px;width:100%}
 table.bench th,table.bench td{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left;vertical-align:top;white-space:nowrap}
 .bar{height:6px;background:var(--line);border-radius:3px;margin-bottom:2px;min-width:70px}
 .bar i{display:block;height:100%;background:var(--accent,#4fb3bd);border-radius:3px}
-.up{color:#3a9d6a}.down{color:#d05a5a}
+.up{color:var(--ok)}.down{color:var(--bad)}
 .recs{margin:4px 0;padding-left:18px}
 .check,.form label.check{display:flex;align-items:center;gap:8px}
 .check input{flex:none;width:auto}
@@ -228,7 +228,7 @@ select.ghost:hover { background: var(--line); color: var(--fg); }
 .menu { background: var(--bg); border: 1px solid var(--line); border-radius: 14px; padding: 6px; box-shadow: 0 8px 28px rgba(0,0,0,.2); display: grid; gap: 1px; z-index: 6; }
 .menu button { text-align: left; border: 0; background: transparent; border-radius: 9px; padding: 9px 12px; font-size: 14px; width: 100%; }
 .menu button:hover { background: var(--line); }
-.menu button.upd { color: var(--accent); font-weight: 500; }
+.menu button.upd { color: var(--link); font-weight: 500; }
 .more { position: relative; }
 .more summary { list-style: none; cursor: pointer; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px; font-size: 20px; color: var(--muted); }
 .more summary:hover { background: var(--line); }
@@ -307,3 +307,4 @@ header .sbtoggle { margin-right: 4px; }
 .dialog input, .dialog select, .dialog textarea { border-radius: 10px; border: 1px solid var(--line); background: var(--panel); padding: 8px 10px; font-size: 14px; }
 .dialog input[type="range"], .dialog input[type="checkbox"] { padding: 0; accent-color: var(--accent, #2f6fed); }
 .hint { color: var(--muted); font-size: 12.5px; margin: 4px 0 0; }
+.msg-actions button.rated { background: var(--line); border-color: var(--accent); }
