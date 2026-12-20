@@ -120,10 +120,13 @@ function Stt() {
   );
 }
 
+const TABS: [string, string][] = [["general", "Общие"], ["voice", "Голос"], ["agent", "Агент"], ["system", "Система"]];
+
 export default function Settings({ theme, setTheme, onClose }: { theme: string; setTheme: (t: string) => void; onClose: () => void }) {
   const [v, setV] = useState<Record<string, string>>({});
   const [providers, setProviders] = useState<Provider[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
+  const [tab, setTab] = useState("general");
   const [dirsCheck, setDirsCheck] = useState<[string, boolean][]>([]);
 
   useEffect(() => {
@@ -155,10 +158,17 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
 
   return (
     <div className="modal" onClick={onClose}>
-      <div className="dialog" onClick={(e) => e.stopPropagation()}>
-        <div className="row"><b>Настройки</b><button onClick={onClose}>Закрыть</button></div>
+      <div className="dialog settings" onClick={(e) => e.stopPropagation()}>
+        <nav className="tabs">
+          <b>Настройки</b>
+          {TABS.map(([k, t]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{t}</button>)}
+        </nav>
+        <div className="pane">
+        <div className="row"><b>{TABS.find(([k]) => k === tab)?.[1]}</b><button onClick={onClose}>Закрыть</button></div>
         {msg && <div className="err">{msg}</div>}
         <div className="form">
+{tab === "general" && (
+<>
           <label>Тема
             <select value={theme} onChange={(e) => setTheme(e.target.value)}>
               <option value="system">системная</option>
@@ -192,7 +202,9 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
             </select>
           </label>
           <small>Больше контекст — длиннее память чата, но больше оперативной памяти. Старые сообщения, которые не влезли, не отправляются модели. Применится при следующем запуске модели.</small>
-          {canSpeak() && (
+</>
+)}
+                    {tab === "voice" && canSpeak() && (
             <>
               <label>Голос для озвучивания ответов
                 <select defaultValue={voiceCfg.name()} onChange={(e) => voiceCfg.set("voice_name", e.target.value)}>
@@ -207,9 +219,10 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
               <small>Используются голоса Windows на этом ПК, звук никуда не отправляется. Других голосов можно добавить в настройках Windows.</small>
             </>
           )}
-          <Updates />
-          <Resources />
-          <Stt />
+          {tab === "system" && (<><Updates /><Resources /></>)}
+          {tab === "voice" && <Stt />}
+{tab === "agent" && (
+<>
           <label>Команды, которые автономный агент выполняет сам
             <textarea rows={4} value={v.agent_allow || DEFAULT_ALLOW} onChange={(e) => setV({ ...v, agent_allow: e.target.value })} onBlur={(e) => void put("agent_allow", e.target.value)} />
           </label>
@@ -219,6 +232,10 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
           </label>
           {dirsCheck.filter(([, ok]) => !ok).map(([p]) => <small key={p} className="err">Нет такой папки: {p}</small>)}
           <small>По одной в строке. Пока список пуст, агент не трогает файлы вне папки проекта. Файлы только перемещаются и копируются без перезаписи; «удаление» уносит в папку .nexus-trash внутри этой папки. Удаление и запуск программ или ссылок агент всегда подтверждает с вами.</small>
+</>
+)}
+{tab === "general" && (
+<>
           <label>Облако для сложных запросов в Auto Select
             <select value={v.auto_cloud ?? ""} onChange={(e) => void pickCloud(e.target.value)}>
               <option value="">Нет, только локально</option>
@@ -226,6 +243,9 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
             </select>
           </label>
           <small>Простые запросы и всё остальное остаётся на этом компьютере.</small>
+</>
+)}
+        </div>
         </div>
       </div>
     </div>

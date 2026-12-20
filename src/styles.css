@@ -181,7 +181,7 @@ aside > button.primary { border: 0; font-weight: 500; }
 .tools { border-top: 0; padding-top: 0; }
 .tools[open] { max-height: none; overflow: visible; }
 .tools button { padding-left: 30px; color: var(--muted); }
-.listhead { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px 2px; font-size: 12px; color: var(--muted); }
+.listhead { display: none; }
 .listhead button { border: 0; background: transparent; padding: 0; font-size: 12px; color: var(--muted); width: auto; }
 .listhead button:hover { background: transparent; color: var(--fg); }
 .foot { border-top: 1px solid var(--line); padding-top: 6px; display: grid; gap: 1px; }
@@ -247,7 +247,7 @@ aside > button.primary svg, .searchbox svg { flex: none; }
 .searchbox .search { padding-left: 0; font-size: 14px; }
 .item { padding: 9px 10px; border-radius: 10px; }
 .item.on, .item:hover { background: var(--bubble); }
-.listhead { padding: 14px 10px 6px; font-size: 12px; font-weight: 500; }
+.listhead { display: none; }
 header { border-bottom: 0; background: transparent; padding: 10px 14px; }
 header > select:first-child { font-size: 18px; font-weight: 400; color: var(--fg); background: transparent; border: 0; border-radius: 10px; padding: 8px 10px; }
 header > select:first-child:hover { background: var(--bubble); }
@@ -261,3 +261,24 @@ header > select:first-child:hover { background: var(--bubble); }
 .msg.user { background: var(--bubble); border-radius: 24px; padding: 10px 18px; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: rgba(127,127,127,.35); border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
+
+/* ---- 0.29: вкладки настроек, группы чатов, сворачивание панели ---- */
+.dialog.settings { display: grid; grid-template-columns: 190px 1fr; gap: 0; padding: 0; width: min(860px, 94vw); height: min(620px, 86vh); overflow: hidden; }
+.settings .tabs { background: var(--side); padding: 16px 10px; display: flex; flex-direction: column; gap: 2px; }
+.settings .tabs b { padding: 0 10px 10px; font-size: 16px; }
+.settings .tabs button { text-align: left; border: 0; background: transparent; border-radius: 10px; padding: 9px 12px; font-size: 14px; }
+.settings .tabs button:hover { background: var(--line); }
+.settings .tabs button.on { background: var(--bubble); font-weight: 500; }
+.settings .pane { padding: 16px 20px; overflow-y: auto; display: grid; align-content: start; gap: 10px; }
+@media (max-width: 640px) { .dialog.settings { grid-template-columns: 1fr; grid-template-rows: auto 1fr; } .settings .tabs { flex-direction: row; overflow-x: auto; } .settings .tabs b { display: none; } }
+.grp { padding: 12px 10px 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.toprow { display: flex; align-items: center; gap: 2px; }
+.toprow .primary { flex: 1; }
+.sbtoggle { border: 0; background: transparent; width: 36px; height: 36px; padding: 0; display: grid; place-items: center; border-radius: 10px; color: var(--fg); flex: none; }
+.sbtoggle:hover { background: var(--line); }
+.app.nosb { grid-template-columns: 0 1fr; }
+.app.nosb aside { display: none; }
+.app.nosb { grid-template-columns: 1fr; }
+.toprow .primary { background: transparent; color: var(--fg); border: 0; display: flex; align-items: center; gap: 10px; font-weight: 400; text-align: left; padding: 8px 10px; border-radius: 10px; font-size: 14px; }
+.toprow .primary:hover { background: var(--line); }
+header .sbtoggle { margin-right: 4px; }

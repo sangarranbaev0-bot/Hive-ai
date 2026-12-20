@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import UpdateButton from "./UpdateButton";
@@ -20,10 +20,21 @@ const CodeWorkspace = lazy(() => import("./CodeWorkspace"));
 const Term = lazy(() => import("./CodeWorkspace").then((m) => ({ default: m.Term })));
 const Diff = lazy(() => import("./CodeWorkspace").then((m) => ({ default: m.Diff })));
 
-type ChatItem = { id: number; title: string; provider_id: number | null; effort: number; length: string; auto_model: boolean; persona: number | null; favorite: boolean };
+type ChatItem = { id: number; title: string; provider_id: number | null; effort: number; length: string; auto_model: boolean; persona: number | null; favorite: boolean; created: number };
 const EFFORT = ["1 · Быстро", "2 · Лёгкий", "3 · Обычный", "4 · С планом", "5 · Глубокий (план + проверка)"];
 const LENGTH: [string, string][] = [["short", "Кратко"], ["standard", "Обычно"], ["detailed", "Подробно"], ["max", "Максимально"]];
 type Msg = { id: number; role: string; content: string; model: string | null };
+
+const DAY = 86400;
+function groupOf(c: ChatItem, now: number): string {
+  if (c.favorite) return "Закреплённые";
+  const age = now - c.created;
+  if (age < DAY) return "Сегодня";
+  if (age < 2 * DAY) return "Вчера";
+  if (age < 8 * DAY) return "Предыдущие 7 дней";
+  if (age < 31 * DAY) return "Предыдущие 30 дней";
+  return "Раньше";
+}
 
 const svg = (d: string) => (
   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>
@@ -35,6 +46,7 @@ const I = {
   mic: svg("M12 2a3 3 0 00-3 3v7a3 3 0 006 0V5a3 3 0 00-3-3zM19 11a7 7 0 01-14 0M12 18v4"),
   up: svg("M12 19V5M5 12l7-7 7 7"),
   stop: <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>,
+  panel: svg("M3 5h18v14H3zM9 5v14"),
   more: <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>,
 };
 
@@ -76,6 +88,9 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const [pendingPersona, setPendingPersona] = useState<number | null>(null);
   const [archived, setArchived] = useState(false);
   const [upd, setUpd] = useState(false);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const [hideSide, setHideSide] = useState(() => { try { return localStorage.getItem("hide_side") === "1"; } catch { return false; } });
+  const toggleSide = () => setHideSide((v) => { try { localStorage.setItem("hide_side", v ? "0" : "1"); } catch { /* storage unavailable */ } return !v; });
   const [ctx, setCtx] = useState<[number, number, number] | null>(null);
   const [ask, setAsk] = useState<{ id: number; server: string; tool: string; args: unknown } | null>(null);
   const activeRef = useRef<number | null>(null);
@@ -294,9 +309,9 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   };
 
   return (
-    <div className="app">
+    <div className={"app" + (hideSide ? " nosb" : "")}>
       <aside>
-        <button className="primary" onClick={() => setActive(null)}>{I.edit} Новый чат</button>
+        <div className="toprow"><button className="primary" onClick={() => setActive(null)}>{I.edit} Новый чат</button><button className="sbtoggle" aria-label="Скрыть панель" title="Скрыть панель" onClick={toggleSide}>{I.panel}</button></div>
         <div className="searchbox">{I.search}<input className="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск в чатах" aria-label="Поиск по чатам" /></div>
         <nav className="nav">
           <select value={project ?? ""} onChange={(e) => (e.target.value === "__manage" ? setShowProj(true) : void switchProject(e.target.value))} aria-label="Проект">
@@ -307,8 +322,10 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         </nav>
         <div className="listhead"><span>{archived ? "Архив" : "Чаты"}</span></div>
         <div className="list">
-          {chats.map((c) => (
-            <div key={c.id} className={"item" + (c.id === active ? " on" : "")} onClick={() => setActive(c.id)}>
+          {chats.map((c, n) => (
+            <Fragment key={c.id}>
+            {(n === 0 || groupOf(chats[n - 1], nowSec) !== groupOf(c, nowSec)) && <div className="grp">{groupOf(c, nowSec)}</div>}
+            <div className={"item" + (c.id === active ? " on" : "")} onClick={() => setActive(c.id)}>
               {renaming === c.id ? (
                 <input
                   autoFocus
@@ -327,6 +344,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
               <button aria-label={archived ? "Вернуть из архива" : "В архив"} title={archived ? "Вернуть из архива" : "В архив"} onClick={(e) => { e.stopPropagation(); void flag(c.id, "archived", !archived); }}>{archived ? "↩" : "▤"}</button>
               <button aria-label="Удалить чат" onClick={(e) => { e.stopPropagation(); void remove(c.id); }}>×</button>
             </div>
+            </Fragment>
           ))}
         </div>
         <div className="foot">
@@ -352,6 +370,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
       <div className="work">
       <section className={"main" + (msgs.length === 0 && stream === null ? " empty" : "")}>
         <header>
+          {hideSide && <button className="sbtoggle" aria-label="Показать панель" title="Показать панель" onClick={toggleSide}>{I.panel}</button>}
           <select value={o.auto && current === null ? "auto" : current ?? ""} onChange={(e) => void pick(e.target.value)} aria-label="Модель">
             <option value="auto">Auto Select (локально)</option>
             <option value="">Локальная модель (основная)</option>
