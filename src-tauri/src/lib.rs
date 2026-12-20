@@ -504,6 +504,55 @@ fn provider_save(db: State<Db>, provider: providers::Provider, api_key: Option<S
     Ok(id)
 }
 
+#[derive(Serialize)]
+struct QuickAdd {
+    id: i64,
+    name: String,
+    model: String,
+    fallbacks: Vec<String>,
+}
+
+/// One pasted key is enough: the API is recognised from the key, checked through its model list, and set up with a main model
+/// and backups (see `Backend::stream`). Pasting the key counts as consent to send chats to that API.
+#[tauri::command]
+async fn provider_quick_add(db: State<'_, Db>, api_key: String) -> Res<QuickAdd> {
+    let key = api_key.trim().to_string();
+    if external_off(&*conn(&db)?) {
+        return Err("Внешние API отключены в настройках".into());
+    }
+    let candidates = providers::detect(&key);
+    if candidates.is_empty() {
+        return Err("Не узнаю этот ключ. Добавьте провайдера вручную: «+ Добавить провайдера».".into());
+    }
+    let mut errors = vec![];
+    for preset in candidates {
+        let probe = providers::Provider { id: 0, name: preset.name.into(), kind: preset.kind.into(), base_url: preset.url.into(), model: "-".into(), headers: "{}".into(), enabled: true, timeout_s: 60, cloud_consent: true, has_key: false, price_in: 0.0, price_out: 0.0, budget: 0.0, req_template: String::new(), resp_path: String::new(), vision: None, tools: None, spent: 0.0, tokens: 0, fallbacks: String::new() };
+        let ids = match cloud::all_models(&probe, Some(key.clone())).await {
+            Ok(v) => v,
+            Err(e) => {
+                errors.push(format!("{}: {e}", preset.name));
+                continue;
+            }
+        };
+        let picked = providers::pick(&ids, preset);
+        let Some(main) = picked.first().cloned() else {
+            errors.push(format!("{}: ключ работает, но подходящих моделей нет", preset.name));
+            continue;
+        };
+        let c = conn(&db)?;
+        // the same API added twice: update it instead of making a duplicate
+        let id = providers::list(&c).map_err(err)?.into_iter().find(|p| p.base_url == preset.url).map_or(0, |p| p.id);
+        let id = providers::save(&c, &providers::Provider { id, model: main.clone(), fallbacks: picked[1..].join(","), ..probe })?;
+        providers::consent(&c, id).map_err(err)?;
+        secrets::set(id, &key)?;
+        if db::get(&c, "auto_cloud").is_none_or(|v| v.is_empty()) {
+            db::set(&c, "auto_cloud", &id.to_string()).map_err(err)?;
+        }
+        return Ok(QuickAdd { id, name: preset.name.into(), model: main, fallbacks: picked[1..].to_vec() });
+    }
+    Err(errors.join("\n"))
+}
+
 #[tauri::command]
 fn provider_clear_key(id: i64) {
     secrets::delete(id);
@@ -2112,7 +2161,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
             chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, msg_rate, open_link, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, pty_open, pty_write, pty_resize, pty_close, ui_ready, autostart_get, autostart_set, doc_add, semantic_state, semantic_enable, resource_state, update_check, runtime_update, stt_status, stt_install, stt_transcribe, doc_list, doc_remove, doc_refresh, doc_search, doc_text, memory_list, memory_save, memory_delete, memory_clear, memory_enable, memory_export, chats_clear_all, chats_import, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
-            provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
+            provider_save, provider_clear_key,
+            provider_quick_add, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())
         .expect("error while building Hive-ai")

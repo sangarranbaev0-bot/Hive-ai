@@ -5,7 +5,7 @@ export type Provider = {
   id: number; name: string; kind: string; base_url: string; model: string; headers: string;
   enabled: boolean; timeout_s: number; cloud_consent: boolean; has_key: boolean;
   price_in: number; price_out: number; budget: number; req_template: string; resp_path: string;
-  vision: boolean | null; tools: boolean | null; spent: number; tokens: number;
+  vision: boolean | null; tools: boolean | null; spent: number; tokens: number; fallbacks: string;
 };
 const yn = (v: boolean | null) => (v === null ? "не проверено" : v ? "да" : "нет");
 
@@ -13,7 +13,7 @@ const blank: Provider = {
   id: 0, name: "", kind: "openai", base_url: "https://api.openai.com/v1", model: "", headers: "{}",
   enabled: true, timeout_s: 120, cloud_consent: false, has_key: false,
   price_in: 0, price_out: 0, budget: 0, req_template: '{"model": "{{model}}", "prompt": "{{prompt}}"}', resp_path: "",
-  vision: null, tools: null, spent: 0, tokens: 0,
+  vision: null, tools: null, spent: 0, tokens: 0, fallbacks: "",
 };
 
 export default function Providers({ onClose }: { onClose: () => void }) {
@@ -43,6 +43,22 @@ export default function Providers({ onClose }: { onClose: () => void }) {
     } catch (e) {
       setMsg(String(e));
     }
+  };
+
+  const [quick, setQuick] = useState("");
+  const [busy, setBusy] = useState(false);
+  const quickAdd = async () => {
+    setBusy(true);
+    setMsg("Проверяю ключ…");
+    try {
+      const r = await invoke<{ name: string; model: string; fallbacks: string[] }>("provider_quick_add", { apiKey: quick });
+      setQuick("");
+      setMsg(`Готово: ${r.name}, модель ${r.model}.${r.fallbacks.length ? ` Если она не ответит, включатся запасные: ${r.fallbacks.join(", ")}.` : ""}`);
+      await load();
+    } catch (e) {
+      setMsg(String(e));
+    }
+    setBusy(false);
   };
 
   const test = async (id: number) => {
@@ -97,13 +113,21 @@ export default function Providers({ onClose }: { onClose: () => void }) {
         {msg && <div className="note">{msg}</div>}
         {!edit && (
           <>
+            <div className="card">
+              <b>Быстрое подключение</b>
+              <small>Вставьте ключ: OpenAI, Anthropic, OpenRouter, Gemini, Groq, DeepSeek, xAI, Mistral или Cerebras. Провайдер, модель и запасные модели подберутся сами. Вставляя ключ, вы разрешаете отправлять ваши чаты этому провайдеру.</small>
+              <div className="row">
+                <input type="password" value={quick} onChange={(e) => setQuick(e.target.value)} placeholder="вставьте API-ключ" autoComplete="off" aria-label="API-ключ" />
+                <button className="primary" disabled={busy || !quick.trim()} onClick={quickAdd}>Подключить</button>
+              </div>
+            </div>
             {list.map((p) => (
               <div key={p.id} className="card">
                 <div className="row">
                   <b>{p.name}</b>
                   <span>{p.enabled ? "включён" : "выключен"}</span>
                 </div>
-                <small>{p.kind === "anthropic" ? "Anthropic" : p.kind === "custom" ? "Custom REST" : "OpenAI-совместимый"} · {p.base_url} · модель {p.model} · ключ {p.has_key ? "сохранён" : "не задан"}</small>
+                <small>{p.kind === "anthropic" ? "Anthropic" : p.kind === "custom" ? "Custom REST" : "OpenAI-совместимый"} · {p.base_url} · модель {p.model}{p.fallbacks ? ` (запасные: ${p.fallbacks})` : ""} · ключ {p.has_key ? "сохранён" : "не задан"}</small>
                 <small>Изображения: {yn(p.vision)} · Инструменты: {yn(p.tools)} · В этом месяце: {p.tokens.toLocaleString("ru")} токенов (оценка), {p.spent.toFixed(2)}{p.budget > 0 ? ` из ${p.budget}` : ""}</small>
                 <div className="row">
                   <button onClick={() => test(p.id)}>Проверить</button>
@@ -135,6 +159,7 @@ export default function Providers({ onClose }: { onClose: () => void }) {
               </>
             )}
             <label>Модель<input value={edit.model} onChange={(e) => set("model", e.target.value)} placeholder="например gpt-4o-mini" /></label>
+            <label>Запасные модели (через запятую; включаются, если основная не ответила)<input value={edit.fallbacks} onChange={(e) => set("fallbacks", e.target.value)} /></label>
             <label>API-ключ<input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={edit.has_key ? "сохранён (оставьте пустым, чтобы не менять)" : "вставьте ключ"} autoComplete="off" /></label>
             <label>Доп. заголовки (JSON)<input value={edit.headers} onChange={(e) => set("headers", e.target.value)} /></label>
             <label>Цена за 1 млн входных токенов<input type="number" min={0} value={edit.price_in} onChange={(e) => set("price_in", Number(e.target.value))} /></label>

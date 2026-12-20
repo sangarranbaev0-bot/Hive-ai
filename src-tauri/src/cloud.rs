@@ -82,7 +82,28 @@ pub fn with_image(history: &mut [Value], url: &str, anthropic: bool) -> Result<(
 
 impl Backend {
     /// Streams the answer; `on_token` gets each piece. Returns (text so far, error).
+    /// If the model fails before any text arrives, the provider's backup models are tried in turn
+    /// (a wrong key is not retried: every model would fail the same way).
     pub async fn stream(&self, history: &[Value], o: &Opts, stop: &AtomicBool, mut on_token: impl FnMut(&str)) -> (String, Option<String>) {
+        if let Backend::Cloud(p, key) = self {
+            let backups: Vec<&str> = p.fallbacks.split(',').map(str::trim).filter(|m| !m.is_empty()).collect();
+            if !backups.is_empty() {
+                let mut last = (String::new(), None);
+                for m in std::iter::once(p.model.as_str()).chain(backups) {
+                    let b = Backend::Cloud(Provider { model: m.to_string(), fallbacks: String::new(), ..p.clone() }, key.clone());
+                    last = b.stream_one(history, o, stop, &mut on_token).await;
+                    let retry = last.1.as_deref().is_some_and(|e| !e.starts_with("401")) && last.0.is_empty() && !stop.load(SeqCst);
+                    if !retry {
+                        break;
+                    }
+                }
+                return last;
+            }
+        }
+        self.stream_one(history, o, stop, on_token).await
+    }
+
+    async fn stream_one(&self, history: &[Value], o: &Opts, stop: &AtomicBool, mut on_token: impl FnMut(&str)) -> (String, Option<String>) {
         if let Backend::Cloud(p, key) = self {
             if p.kind == "custom" {
                 return custom_call(p, key.as_deref(), history, o, &mut on_token).await;
@@ -268,8 +289,13 @@ async fn checked(rb: reqwest::RequestBuilder) -> Result<reqwest::Response, Strin
 
 /// Connection check: asks the API for its model list (sends only the key, no user data).
 pub async fn list_models(p: &Provider, key: Option<String>) -> Result<Vec<String>, String> {
+    Ok(all_models(p, key).await?.into_iter().take(60).collect())
+}
+
+/// Every model id the API lists (Gemini prefixes them with "models/", which chat requests do not accept).
+pub async fn all_models(p: &Provider, key: Option<String>) -> Result<Vec<String>, String> {
     let v: Value = checked(request(p, key.as_deref(), reqwest::Method::GET, "/models")?).await?.json().await.map_err(err)?;
-    Ok(v["data"].as_array().map_or(vec![], |a| a.iter().filter_map(|m| m["id"].as_str().map(String::from)).take(60).collect()))
+    Ok(v["data"].as_array().map_or(vec![], |a| a.iter().filter_map(|m| m["id"].as_str().map(|s| s.trim_start_matches("models/").to_string())).collect()))
 }
 
 #[cfg(test)]
@@ -293,7 +319,7 @@ mod tests {
     }
 
     fn provider(kind: &str, port: u16) -> Provider {
-        Provider { id: 1, name: "t".into(), kind: kind.into(), base_url: format!("http://127.0.0.1:{port}"), model: "m".into(), headers: "{}".into(), enabled: true, timeout_s: 30, cloud_consent: true, has_key: false, price_in: 0.0, price_out: 0.0, budget: 0.0, req_template: String::new(), resp_path: String::new(), vision: None, tools: None, spent: 0.0, tokens: 0 }
+        Provider { id: 1, name: "t".into(), kind: kind.into(), base_url: format!("http://127.0.0.1:{port}"), model: "m".into(), headers: "{}".into(), enabled: true, timeout_s: 30, cloud_consent: true, has_key: false, price_in: 0.0, price_out: 0.0, budget: 0.0, req_template: String::new(), resp_path: String::new(), vision: None, tools: None, spent: 0.0, tokens: 0, fallbacks: String::new() }
     }
 
     fn opts() -> Opts {
@@ -315,6 +341,38 @@ mod tests {
         let b = Backend::Cloud(provider("anthropic", port), None);
         let (out, e) = b.stream(&[], &opts(), &stop, |_| {}).await;
         assert_eq!((out.as_str(), e), ("Hi", None));
+    }
+
+    #[tokio::test]
+    async fn backup_model_answers_when_the_main_one_fails() {
+        std::env::set_var("NO_PROXY", "127.0.0.1");
+        // first connection: 429, the next ones: a normal answer
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut n = 0;
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut buf = [0u8; 8192];
+                let k = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..k]).to_string();
+                n += 1;
+                let reply = if req.contains("\"model\":\"main\"") {
+                    "HTTP/1.1 429 Too Many Requests\r\nconnection: close\r\n\r\nlimit".to_string()
+                } else {
+                    format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {{\"choices\":[{{\"delta\":{{\"content\":\"ok{n}\"}}}}]}}\n\ndata: [DONE]\n\n")
+                };
+                let _ = s.write_all(reply.as_bytes()).await;
+            }
+        });
+        let stop = AtomicBool::new(false);
+        let mut p = provider("openai", port);
+        p.model = "main".into();
+        p.fallbacks = "spare".into();
+        let (out, e) = Backend::Cloud(p.clone(), None).stream(&[], &opts(), &stop, |_| {}).await;
+        assert_eq!((out.as_str(), e), ("ok2", None));
+        p.fallbacks = String::new();
+        let (out, e) = Backend::Cloud(p, None).stream(&[], &opts(), &stop, |_| {}).await;
+        assert!(out.is_empty() && e.unwrap().contains("429"));
     }
 
     #[tokio::test]

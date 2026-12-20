@@ -41,9 +41,12 @@ pub struct Provider {
     pub spent: f64,
     #[serde(default)]
     pub tokens: i64,
+    /// backup models of the same API, comma-separated; used when the main one fails before answering
+    #[serde(default)]
+    pub fallbacks: String,
 }
 
-const COLS: &str = "id, name, kind, base_url, model, headers, enabled, timeout_s, cloud_consent, price_in, price_out, budget, req_template, resp_path, vision, tools";
+const COLS: &str = "id, name, kind, base_url, model, headers, enabled, timeout_s, cloud_consent, price_in, price_out, budget, req_template, resp_path, vision, tools, fallbacks";
 
 fn row(r: &rusqlite::Row) -> R<Provider> {
     Ok(Provider {
@@ -66,6 +69,7 @@ fn row(r: &rusqlite::Row) -> R<Provider> {
         tools: r.get(15)?,
         spent: 0.0,
         tokens: 0,
+        fallbacks: r.get(16)?,
     })
 }
 
@@ -118,6 +122,64 @@ pub fn dig<'a>(v: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::V
     path.split('.').try_fold(v, |v, k| k.parse::<usize>().ok().and_then(|i| v.get(i)).or_else(|| v.get(k)))
 }
 
+
+/// A well-known API that can be recognised from the key alone.
+pub struct Preset {
+    pub name: &'static str,
+    pub kind: &'static str,
+    pub url: &'static str,
+    /// model ids in the order we would like to use them
+    pub prefer: &'static [&'static str],
+}
+
+const P_ANTHROPIC: Preset = Preset { name: "Anthropic", kind: "anthropic", url: "https://api.anthropic.com", prefer: &[] };
+const P_OPENROUTER: Preset = Preset { name: "OpenRouter", kind: "openai", url: "https://openrouter.ai/api/v1", prefer: &["openrouter/auto"] };
+const P_OPENAI: Preset = Preset { name: "OpenAI", kind: "openai", url: "https://api.openai.com/v1", prefer: &["gpt-4.1-mini", "gpt-4o-mini", "gpt-4.1", "gpt-4o"] };
+const P_DEEPSEEK: Preset = Preset { name: "DeepSeek", kind: "openai", url: "https://api.deepseek.com/v1", prefer: &["deepseek-chat", "deepseek-reasoner"] };
+const P_GEMINI: Preset = Preset { name: "Google Gemini", kind: "openai", url: "https://generativelanguage.googleapis.com/v1beta/openai", prefer: &["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash-lite"] };
+const P_GROQ: Preset = Preset { name: "Groq", kind: "openai", url: "https://api.groq.com/openai/v1", prefer: &["llama-3.3-70b-versatile", "openai/gpt-oss-20b", "llama-3.1-8b-instant"] };
+const P_XAI: Preset = Preset { name: "xAI", kind: "openai", url: "https://api.x.ai/v1", prefer: &["grok-3-mini", "grok-3", "grok-4"] };
+const P_CEREBRAS: Preset = Preset { name: "Cerebras", kind: "openai", url: "https://api.cerebras.ai/v1", prefer: &["llama-3.3-70b", "llama3.1-8b"] };
+const P_MISTRAL: Preset = Preset { name: "Mistral", kind: "openai", url: "https://api.mistral.ai/v1", prefer: &["mistral-small-latest", "mistral-large-latest", "open-mistral-nemo"] };
+
+/// Which APIs a key may belong to, most likely first. A bare `sk-` key is OpenAI or DeepSeek, an unmarked one is tried on Mistral.
+pub fn detect(key: &str) -> Vec<&'static Preset> {
+    let k = key.trim();
+    match k {
+        _ if k.starts_with("sk-ant-") => vec![&P_ANTHROPIC],
+        _ if k.starts_with("sk-or-") => vec![&P_OPENROUTER],
+        _ if k.starts_with("sk-") => vec![&P_OPENAI, &P_DEEPSEEK],
+        _ if k.starts_with("AIza") => vec![&P_GEMINI],
+        _ if k.starts_with("gsk_") => vec![&P_GROQ],
+        _ if k.starts_with("xai-") => vec![&P_XAI],
+        _ if k.starts_with("csk-") => vec![&P_CEREBRAS],
+        _ if k.len() >= 20 && k.chars().all(|c| c.is_ascii_alphanumeric()) => vec![&P_MISTRAL],
+        _ => vec![],
+    }
+}
+
+/// Main model first, then up to three backups: the preset's favourites that the API really has, then any other chat model.
+pub fn pick(ids: &[String], p: &Preset) -> Vec<String> {
+    const NOT_CHAT: &[&str] = &["embed", "whisper", "tts", "dall-e", "image", "imagen", "moderation", "audio", "realtime", "transcribe", "speech", "guard", "rerank", "aqa", "veo", "ocr", "babbage", "davinci", "search"];
+    let mut v: Vec<String> = Vec::new();
+    for want in p.prefer {
+        if ids.iter().any(|i| i == want) && !v.iter().any(|x| x == want) {
+            v.push(want.to_string());
+        }
+    }
+    for i in ids {
+        let l = i.to_lowercase();
+        if v.len() >= 4 {
+            break;
+        }
+        if !v.contains(i) && !NOT_CHAT.iter().any(|w| l.contains(w)) {
+            v.push(i.clone());
+        }
+    }
+    v.truncate(4);
+    v
+}
+
 pub fn get(c: &Connection, id: i64) -> R<Provider> {
     c.query_row(&format!("SELECT {COLS} FROM providers WHERE id = ?1"), [id], row)
 }
@@ -147,21 +209,22 @@ pub fn save(c: &Connection, p: &Provider) -> Result<i64, String> {
     }
     let (price_in, price_out, budget) = (p.price_in.max(0.0), p.price_out.max(0.0), p.budget.max(0.0));
     let timeout = p.timeout_s.clamp(10, 600);
+    let fallbacks = p.fallbacks.split(',').map(str::trim).filter(|m| !m.is_empty() && *m != p.model.trim()).take(4).collect::<Vec<_>>().join(",");
     if p.id > 0 {
         let old = get(c, p.id).map_err(|e| e.to_string())?;
         let consent = old.cloud_consent && old.base_url == url;
         c.execute(
             "UPDATE providers SET name=?1, kind=?2, base_url=?3, model=?4, headers=?5, enabled=?6, timeout_s=?7, cloud_consent=?8,
-             price_in=?10, price_out=?11, budget=?12, req_template=?13, resp_path=?14 WHERE id=?9",
-            params![p.name.trim(), p.kind, url, p.model.trim(), p.headers, p.enabled, timeout, consent, p.id, price_in, price_out, budget, p.req_template, p.resp_path.trim()],
+             price_in=?10, price_out=?11, budget=?12, req_template=?13, resp_path=?14, fallbacks=?15 WHERE id=?9",
+            params![p.name.trim(), p.kind, url, p.model.trim(), p.headers, p.enabled, timeout, consent, p.id, price_in, price_out, budget, p.req_template, p.resp_path.trim(), fallbacks],
         )
         .map_err(|e| e.to_string())?;
         Ok(p.id)
     } else {
         c.execute(
-            "INSERT INTO providers(name, kind, base_url, model, headers, enabled, timeout_s, price_in, price_out, budget, req_template, resp_path)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-            params![p.name.trim(), p.kind, url, p.model.trim(), p.headers, p.enabled, timeout, price_in, price_out, budget, p.req_template, p.resp_path.trim()],
+            "INSERT INTO providers(name, kind, base_url, model, headers, enabled, timeout_s, price_in, price_out, budget, req_template, resp_path, fallbacks)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+            params![p.name.trim(), p.kind, url, p.model.trim(), p.headers, p.enabled, timeout, price_in, price_out, budget, p.req_template, p.resp_path.trim(), fallbacks],
         )
         .map_err(|e| e.to_string())?;
         Ok(c.last_insert_rowid())
@@ -181,7 +244,7 @@ mod tests {
     use super::*;
 
     fn sample() -> Provider {
-        Provider { id: 0, name: "T".into(), kind: "openai".into(), base_url: "https://api.example.com/v1/".into(), model: "m".into(), headers: "{}".into(), enabled: true, timeout_s: 120, cloud_consent: false, has_key: false, price_in: 0.0, price_out: 0.0, budget: 0.0, req_template: String::new(), resp_path: String::new(), vision: None, tools: None, spent: 0.0, tokens: 0 }
+        Provider { id: 0, name: "T".into(), kind: "openai".into(), base_url: "https://api.example.com/v1/".into(), model: "m".into(), headers: "{}".into(), enabled: true, timeout_s: 120, cloud_consent: false, has_key: false, price_in: 0.0, price_out: 0.0, budget: 0.0, req_template: String::new(), resp_path: String::new(), vision: None, tools: None, spent: 0.0, tokens: 0, fallbacks: String::new() }
     }
 
     #[test]
@@ -209,6 +272,22 @@ mod tests {
         save(&c, &q).unwrap();
         assert!(!get(&c, id).unwrap().cloud_consent);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn keys_are_recognised_and_models_ranked() {
+        let n = |k: &str| detect(k).iter().map(|p| p.name).collect::<Vec<_>>();
+        assert_eq!(n("sk-ant-api03-x"), ["Anthropic"]);
+        assert_eq!(n("sk-or-v1-x"), ["OpenRouter"]);
+        assert_eq!(n("sk-proj-abc"), ["OpenAI", "DeepSeek"]);
+        assert_eq!(n("AIzaSyX"), ["Google Gemini"]);
+        assert_eq!(n("gsk_abc"), ["Groq"]);
+        assert_eq!(n("abcdefghijklmnopqrstuvwxyz123456"), ["Mistral"]);
+        assert!(n("hello world").is_empty() && n("").is_empty());
+        let ids: Vec<String> = ["text-embedding-3-small", "whisper-1", "gpt-4o", "gpt-4.1-mini", "gpt-3.5-turbo", "gpt-4o-mini", "o1"].map(String::from).to_vec();
+        assert_eq!(pick(&ids, &P_OPENAI), ["gpt-4.1-mini", "gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"]);
+        let odd: Vec<String> = ["a-embed", "x", "y"].map(String::from).to_vec();
+        assert_eq!(pick(&odd, &P_GROQ), ["x", "y"]);
     }
 
     #[test]
