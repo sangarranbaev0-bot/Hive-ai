@@ -1550,7 +1550,10 @@ async fn collect_tools(db: &Db, mcp: &mcp::Mcp, status: &impl Fn(&str)) -> Res<(
 }
 
 #[tauri::command]
-async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>, mcp: State<'_, mcp::Mcp>, chat_id: i64, text: String) -> Res<()> {
+async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>, mcp: State<'_, mcp::Mcp>, chat_id: i64, text: String, image: Option<String>) -> Res<()> {
+    if image.as_ref().is_some_and(|i| i.len() > 8_000_000) {
+        return Err("Изображение слишком большое (максимум около 5 МБ)".into());
+    }
     let status = |s: &str| {
         let _ = app.emit("chat-status", json!({ "chat_id": chat_id, "text": s }));
     };
@@ -1573,6 +1576,9 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
         };
         (o, p)
     };
+    if image.is_some() && !cloud_p.as_ref().is_some_and(|p| matches!(p.kind.as_str(), "openai" | "anthropic") && p.vision == Some(true)) {
+        return Err("Изображения понимает только облачная модель с проверенной поддержкой изображений (Настройки → Провайдеры → «Проверить»). Локальные модели пока не умеют.".into());
+    }
     let (backend, label) = match &cloud_p {
         Some(p) => {
             if opts.provider_id.is_none() {
@@ -1603,7 +1609,8 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
     };
     let history: Vec<Value> = {
         let c = conn(&db)?;
-        chat::add(&c, chat_id, "user", &text, None).map_err(err)?;
+        let shown = if image.is_some() { format!("🖼 [изображение приложено] {text}") } else { text.clone() };
+        chat::add(&c, chat_id, "user", &shown, None).map_err(err)?;
         chat::auto_title(&c, chat_id, &text).map_err(err)?;
         // 60% of the context for the dialog, the rest for system text, tools and the answer
         chat::window(&c, chat_id, ctx_size(&c, cloud_p.is_some()) * 6 / 10).map_err(err)?.0
@@ -1611,6 +1618,10 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
     .into_iter()
     .map(|(role, content)| json!({ "role": role, "content": content }))
     .collect();
+    let mut history = history;
+    if let (Some(img), Some(p)) = (&image, &cloud_p) {
+        cloud::with_image(&mut history, img, p.kind == "anthropic")?;
+    }
 
     let (len_sys, max_tokens) = match opts.length.as_str() {
         "short" => (Some("Отвечай кратко: 1-3 предложения."), Some(300)),

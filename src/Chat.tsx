@@ -49,6 +49,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const [showDocs, setShowDocs] = useState(false);
   const [showMem, setShowMem] = useState(false);
   const [rec, setRec] = useState<Awaited<ReturnType<typeof startRecording>> | null>(null);
+  const [img, setImg] = useState<string | null>(null);
   const [recMsg, setRecMsg] = useState("");
   const [speaking, setSpeaking] = useState<number | null>(null);
   const [projects, setProjects] = useState<{ id: number; name: string }[]>([]);
@@ -197,7 +198,9 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     setStream("");
     setNote("");
     try {
-      await invoke("chat_send", { chatId: id, text });
+      const image = again === undefined ? img : null;
+      if (again === undefined) setImg(null);
+      await invoke("chat_send", { chatId: id, text, image });
     } catch (e) {
       setError(String(e));
     }
@@ -214,6 +217,14 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     setInput(m.content);
     await loadMsgs(active);
   };
+  const pickImage = (f?: File) => {
+    if (!f) return;
+    if (!f.type.startsWith("image/") || f.size > 5_000_000) return setError("Нужна картинка до 5 МБ");
+    const r = new FileReader();
+    r.onload = () => setImg(String(r.result));
+    r.readAsDataURL(f);
+  };
+
   const mic = async () => {
     setRecMsg("");
     if (rec) {
@@ -385,13 +396,16 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           </div>
         )}
         <div className="composer">
+          <label className="attach" title="Приложить изображение (только для облачных моделей с поддержкой изображений)">🖼<input type="file" accept="image/*" hidden onChange={(e) => { pickImage(e.target.files?.[0]); e.target.value = ""; }} /></label>
           <button className="attach" title={rec ? "Остановить запись" : "Продиктовать сообщение"} onClick={() => void mic()}>{rec ? "⏹" : "🎤"}</button>
           <label className="attach" title="Вставить текстовый файл в сообщение">📎<input type="file" hidden onChange={(e) => { void attach(e.target.files?.[0]); e.target.value = ""; }} /></label>
+          {img && <span className="note" onClick={() => setImg(null)} title="Убрать"><img src={img} alt="" style={{ height: 40, verticalAlign: "middle" }} /> ×</span>}
           {recMsg && <small className="note">{recMsg}</small>}
           <textarea
             value={input}
             placeholder="Напишите сообщение (Enter — отправить, Shift+Enter — новая строка)"
             onChange={(e) => setInput(e.target.value)}
+            onPaste={(e) => { const f = [...e.clipboardData.files].find((x) => x.type.startsWith("image/")); if (f) { e.preventDefault(); pickImage(f); } }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();

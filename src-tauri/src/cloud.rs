@@ -65,6 +65,21 @@ fn with_system(history: &[Value], system: &Option<String>) -> Vec<Value> {
     v
 }
 
+/// Turns the last user message into text + image parts. `url` is a `data:image/...;base64,...` URL.
+pub fn with_image(history: &mut [Value], url: &str, anthropic: bool) -> Result<(), String> {
+    let (head, data) = url.split_once(",").ok_or("Некорректное изображение")?;
+    let mime = head.strip_prefix("data:").and_then(|h| h.strip_suffix(";base64")).filter(|m| m.starts_with("image/")).ok_or("Некорректное изображение")?;
+    let last = history.iter_mut().rev().find(|m| m["role"] == "user").ok_or("Нет сообщения")?;
+    let text = last["content"].as_str().unwrap_or("").to_string();
+    let img = if anthropic {
+        json!({ "type": "image", "source": { "type": "base64", "media_type": mime, "data": data } })
+    } else {
+        json!({ "type": "image_url", "image_url": { "url": url } })
+    };
+    last["content"] = json!([{ "type": "text", "text": text }, img]);
+    Ok(())
+}
+
 impl Backend {
     /// Streams the answer; `on_token` gets each piece. Returns (text so far, error).
     pub async fn stream(&self, history: &[Value], o: &Opts, stop: &AtomicBool, mut on_token: impl FnMut(&str)) -> (String, Option<String>) {
@@ -315,5 +330,16 @@ mod tests {
         assert_eq!(probe(&provider("openai", port), None).await.unwrap(), (Some(true), Some(true)));
         let port = serve(r#"{"choices":[{"message":{"content":"OK"}}]}"#).await;
         assert_eq!(probe(&provider("openai", port), None).await.unwrap(), (Some(true), Some(false)));
+    }
+
+    #[test]
+    fn image_parts() {
+        let mut h = vec![json!({"role":"user","content":"что это?"})];
+        with_image(&mut h, "data:image/png;base64,AAAA", false).unwrap();
+        assert_eq!(h[0]["content"][1]["image_url"]["url"], "data:image/png;base64,AAAA");
+        let mut h = vec![json!({"role":"user","content":"x"})];
+        with_image(&mut h, "data:image/jpeg;base64,BB", true).unwrap();
+        assert_eq!(h[0]["content"][1]["source"]["media_type"], "image/jpeg");
+        assert!(with_image(&mut h, "data:text/html;base64,BB", true).is_err());
     }
 }
