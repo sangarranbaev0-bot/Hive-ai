@@ -54,6 +54,8 @@ function Updates() {
     try { await f(); setMsg(ok); setU(await invoke("update_check")); } catch (e) { setMsg(String(e)); }
     setBusy(false);
   };
+  const [pin, setPin] = useState(false);
+  useEffect(() => { void invoke<string>("setting_get", { key: "runtime_pin" }).then((v) => setPin(v === "1")); }, []);
   const newer = u?.runtime_latest && u.runtime_installed && u.runtime_latest !== u.runtime_installed;
   return (
     <>
@@ -61,10 +63,11 @@ function Updates() {
       <div className="row">
         <button disabled={busy} onClick={() => void run(async () => setU(await invoke("update_check")), "Проверено")}>{busy ? "…" : "Проверить обновления моделей и движка"}</button>
       </div>
+      <label className="check"><input type="checkbox" checked={pin} onChange={(e) => { setPin(e.target.checked); void invoke("setting_set", { key: "runtime_pin", value: e.target.checked ? "1" : "0" }); }} /> Закрепить текущую версию движка (не обновлять, даже если вышла новая)</label>
       {u && (
         <>
           <small>Движок llama.cpp: установлен {u.runtime_installed ?? "версия неизвестна (установлен до появления центра обновлений)"}, последний {u.runtime_latest ?? "не удалось узнать"}</small>
-          {(newer || (u.runtime_latest && !u.runtime_installed)) && (
+          {!pin && (newer || (u.runtime_latest && !u.runtime_installed)) && (
             <button disabled={busy} onClick={() => window.confirm("Скачать новый llama.cpp? Если не получится, вернётся прежняя версия. Модель будет остановлена.") && void run(() => invoke("runtime_update"), "Движок обновлён")}>Обновить движок</button>
           )}
           {u.models.map(([id, name, st]) => (

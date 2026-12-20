@@ -1,0 +1,53 @@
+// Browser smoke test of the interface with a fake Tauri backend. Run: npm run build && node tests/ui-smoke.mjs
+// Uses Chrome from CHROME_PATH or the installed "chrome" channel. Exits 1 on the first failed check.
+import { chromium } from "playwright-core";
+import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+
+const PORT = 4173;
+const server = spawn("npx", ["vite", "preview", "--port", String(PORT), "--strictPort"], { shell: true, stdio: "ignore" });
+const stop = () => { try { server.kill(); } catch { /* already gone */ } if (process.platform === "win32") spawn("taskkill", ["/pid", String(server.pid), "/T", "/F"], { shell: true }); };
+let failed = 0;
+const check = (ok, name) => { console.log((ok ? "ok   " : "FAIL ") + name); if (!ok) failed++; };
+
+try {
+  for (let i = 0; i < 40; i++) { try { if ((await fetch(`http://localhost:${PORT}/`)).ok) break; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 500)); }
+  const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH, args: ["--no-sandbox"] } : { channel: "chrome" });
+  const page = await browser.newPage({ viewport: { width: 1300, height: 800 }, colorScheme: "dark" });
+  const errors = [];
+  page.on("pageerror", (e) => { if (!String(e).includes("unregisterListener")) errors.push(String(e)); });
+  await page.addInitScript(readFileSync(new URL("./tauri-mock.js", import.meta.url), "utf8"));
+  await page.goto(`http://localhost:${PORT}/`);
+  await page.waitForSelector(".hello", { timeout: 15000 });
+
+  check(await page.locator(".hello").innerText() === "Чем могу помочь?", "пустой чат с приветствием");
+  check((await page.locator(".grp").allInnerTexts()).join("|").includes("Закреплённые|Сегодня|Вчера"), "чаты сгруппированы по датам");
+  check(await page.locator(".suggest button").count() === 4, "четыре подсказки");
+
+  await page.keyboard.press("Control+k");
+  check(await page.evaluate(() => document.activeElement?.className === "search"), "Ctrl+K открывает поиск");
+
+  await page.fill(".composer textarea", "черновик");
+  await page.reload();
+  await page.waitForSelector(".composer textarea");
+  check(await page.inputValue(".composer textarea") === "черновик", "черновик переживает перезапуск");
+
+  await page.click(".acct summary");
+  await page.click(".acct >> text=Настройки");
+  await page.waitForSelector(".settings .tabs");
+  check(await page.locator(".settings .tabs button").count() === 4, "в настройках четыре вкладки");
+  await page.click(".settings .tabs >> text=Система");
+  check(await page.locator("text=Центр обновлений").count() === 1, "вкладка «Система» показывает центр обновлений");
+  await page.click("text=Закрыть");
+
+  await page.click(".sbtoggle");
+  check(await page.locator("aside").isHidden(), "боковая панель сворачивается");
+  check(errors.length === 0, "нет ошибок страницы" + (errors.length ? ": " + errors[0] : ""));
+  await browser.close();
+} catch (e) {
+  console.log("FAIL исключение:", e);
+  failed++;
+} finally {
+  stop();
+}
+process.exit(failed ? 1 : 0);

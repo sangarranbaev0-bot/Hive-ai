@@ -41,7 +41,16 @@ fn err<E: ToString>(e: E) -> String {
     e.to_string()
 }
 
+/// Portable mode: a file `portable.txt` next to the program means all data lives in `data` next to it.
+fn portable_in(exe_dir: &std::path::Path) -> Option<PathBuf> {
+    exe_dir.join("portable.txt").is_file().then(|| exe_dir.join("data"))
+}
+
 fn data_dir(app: &AppHandle) -> Res<PathBuf> {
+    if let Some(p) = std::env::current_exe().ok().and_then(|e| e.parent().and_then(portable_in)) {
+        std::fs::create_dir_all(&p).map_err(err)?;
+        return Ok(p);
+    }
     app.path().app_data_dir().map_err(err)
 }
 
@@ -344,6 +353,9 @@ async fn update_check(app: AppHandle, db: State<'_, Db>) -> Res<Updates> {
 /// Replaces llama.cpp with the newest build; the old one is kept and restored if the new one fails.
 #[tauri::command]
 async fn runtime_update(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>) -> Res<()> {
+    if db::get(&*conn(&db)?, "runtime_pin").as_deref() == Some("1") {
+        return Err("Версия движка закреплена. Снимите закрепление в Настройках → Система".into());
+    }
     srv.stop();
     let dir = data_dir(&app)?;
     let (rt, old) = (dir.join("runtime"), dir.join("runtime.old"));
@@ -1865,7 +1877,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
+            let dir = data_dir(app.handle())?;
             std::fs::create_dir_all(&dir)?;
             let path = dir.join("nexus.db");
             let connection = db::open(&path)?;
@@ -1900,4 +1912,16 @@ pub fn run() {
                 app.state::<runtime::Server>().stop();
             }
         });
+}
+
+#[cfg(test)]
+mod portable_tests {
+    #[test]
+    fn portable_mode_needs_the_marker_file() {
+        let d = std::env::temp_dir().join(format!("nexus-portable-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(super::portable_in(&d).is_none());
+        std::fs::write(d.join("portable.txt"), "").unwrap();
+        assert_eq!(super::portable_in(&d), Some(d.join("data")));
+    }
 }

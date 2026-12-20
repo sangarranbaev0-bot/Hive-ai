@@ -23,5 +23,7 @@
 ## Установка
 Релиз на GitHub (Releases) → `Hive-ai_Setup.exe`. Без прав администратора, в профиль пользователя. Дальше приложение обновляется кнопкой внутри.
 
+Портативная версия: `Hive-ai_Portable.zip` из того же релиза. Распакуйте куда угодно и запустите `Hive-ai.exe`; чаты, модели и настройки лежат в папке `data` рядом (файл `portable.txt` включает этот режим). Нужен установленный WebView2 (есть в Windows 11 и в обновлённой Windows 10). Часть мелочей интерфейса (черновики, масштаб) хранит сам WebView2 в профиле пользователя.
+
 ## Разработка
-Node 22 и Rust. `npm install`, `npx tauri dev`. Тесты: `cargo test --manifest-path src-tauri/Cargo.toml`.
+Node 22 и Rust. `npm install`, `npx tauri dev`. Тесты: `cargo test --manifest-path src-tauri/Cargo.toml`; интерфейс в браузере: `npm run test:ui` (нужен Chrome; путь можно задать в `CHROME_PATH`).
