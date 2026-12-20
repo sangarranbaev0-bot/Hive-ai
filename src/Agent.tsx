@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Provider } from "./Providers";
+import Preview from "./Preview";
 
 type Line = { kind: string; text: string };
 type Run = [number, number, string, string];
@@ -44,17 +45,28 @@ export function AgentPanel({ onChanged }: { onChanged?: () => void }) {
     return () => void un.then((f) => f());
   }, [loadRuns]);
 
-  const run = async () => {
+  const [game, setGame] = useState(false);
+  const [pv, setPv] = useState(0);
+  const run = async (asGame = false) => {
+    if (asGame) {
+      try {
+        await invoke("game_new", { name: task });
+      } catch (e) {
+        return setMsg(String(e));
+      }
+    }
+    setGame(asGame);
     setBusy(true);
     setPaused(false);
     setLog([]);
     setPlan([]);
     setViewRun(null);
     setMsg(null);
-    await invoke("agent_run", { task, autonomy: level, providerId: prov ? Number(prov) : null, effort }).catch((e) => setLog((o) => [...o, { kind: "error", text: String(e) }]));
+    await invoke("agent_run", { task: asGame ? `Создай игру: ${task}` : task, autonomy: asGame ? "autonomous" : level, providerId: prov ? Number(prov) : null, effort: asGame ? Math.max(effort, 4) : effort, mode: asGame ? "game" : null }).catch((e) => setLog((o) => [...o, { kind: "error", text: String(e) }]));
     setBusy(false);
     setPaused(false);
     await loadRuns();
+    setPv((n) => n + 1);
     cb.current?.();
   };
   const reconfigure = (p: string, e: number) => {
@@ -113,7 +125,13 @@ export function AgentPanel({ onChanged }: { onChanged?: () => void }) {
         <div className="row">
           <input className="grow" value={task} onChange={(e) => setTask(e.target.value)} placeholder="Задача, например: найди причину падения тестов и исправь" onKeyDown={(e) => e.key === "Enter" && task.trim() && void run()} />
           <button className="primary" disabled={!task.trim()} onClick={() => void run()}>Запустить</button>
+          <button disabled={!task.trim()} onClick={() => void run(true)} title="Агент сам создаст папку проекта, напишет игру и покажет её здесь">Создать игру</button>
           {lastRun !== null && <button onClick={() => void undo(lastRun)} title="Отменить изменения файлов выбранного запуска">Отменить изменения</button>}
+        </div>
+      )}
+      {game && !busy && pv > 0 && (
+        <div style={{ height: 420, display: "flex", flexDirection: "column" }}>
+          <Preview key={pv} />
         </div>
       )}
       <details onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && void invoke<typeof pcLog>("pc_log").then(setPcLog)}>

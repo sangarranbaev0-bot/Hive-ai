@@ -15,6 +15,7 @@ const PRESETS = [
   { title: "Загрузка веб-страниц", note: "читает страницы по адресу", name: "fetch", command: "uvx", args: ["mcp-server-fetch"] },
   { title: "Время и часовые пояса", note: "текущее время и пересчёт между поясами", name: "time", command: "uvx", args: ["mcp-server-time"] },
   { title: "Git", note: "история и состояние репозитория в выбранной папке", name: "git", command: "uvx", args: ["mcp-server-git", "--repository", FOLDER] },
+  { title: "Blender (3D)", note: "агент сам строит 3D-модели и сцены. Нужен Blender с аддоном blender-mcp (его включают в Blender: Edit → Preferences → Add-ons, затем в боковой панели «Connect»)", name: "blender", command: "uvx", args: ["blender-mcp"] },
   { title: "Тестовый сервер", note: "набор примеров для проверки", name: "everything", command: "npx", args: ["-y", "@modelcontextprotocol/server-everything"] },
 ];
 

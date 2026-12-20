@@ -1348,6 +1348,24 @@ fn agent_undo(db: State<Db>, run_id: i64) -> Res<usize> {
     code::undo_agent_since(&c, &root, start)
 }
 
+/// Extra rules when the agent builds a game: one playable result that opens by itself in the preview, no external files.
+const GAME_PROMPT: &str = "РЕЖИМ СОЗДАНИЯ ИГРЫ. Пользователь описал игру обычными словами и ничего больше делать не будет: сам додумай недостающее (правила, сложность, внешний вид) и доведи до играбельного результата без уточняющих вопросов. \
+Результат: index.html в корне проекта (можно game.js и style.css рядом, подключай их относительными путями). Игра работает без интернета: никаких CDN, внешних картинок, шрифтов и звуков. Графику рисуй кодом (canvas 2D или SVG), звуки делай через WebAudio (короткие тона), эффекты (частицы, тряска экрана, плавные анимации) добавляй. \
+Обязательно: экран старта с названием и подсказкой управления, счёт, конец игры с кнопкой «Играть снова», пауза по P или Esc, управление и клавишами, и касанием/мышью, размер подстраивается под окно, цикл на requestAnimationFrame с учётом времени кадра, рекорд в памяти страницы. \
+Для 3D вызови инструмент add_library с name=three: в корень проекта запишется three.min.js (глобальный THREE), подключи его тегом <script src=\"three.min.js\"></script> перед своим кодом. Модели строй из примитивов и материалов, ресурсов нет. \
+Порядок: set_plan; write_file index.html (файл целиком, без заглушек и TODO); прочитай его и проверь по коду: нет ли опечаток, все ли переменные объявлены, работают ли старт, конец и рестарт; при найденной ошибке исправь. В конце дай итог: как играть, какие клавиши, что можно улучшить. Не используй run_command для запуска игры: пользователь увидит её в окне предпросмотра.";
+
+/// Creates a fresh project folder for a game and makes it the open project; returns its path.
+#[tauri::command]
+fn game_new(app: AppHandle, db: State<Db>, name: String) -> Res<String> {
+    let slug: String = name.chars().filter(|c| c.is_alphanumeric() || *c == ' ').take(30).collect::<String>().trim().replace(' ', "-").to_lowercase();
+    let dir = data_dir(&app)?.join("games").join(format!("{}-{}", if slug.is_empty() { "game" } else { &slug }, code::now()));
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let s = dir.canonicalize().map_err(err)?.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    db::set(&*conn(&db)?, "code_root", &s).map_err(err)?;
+    Ok(s)
+}
+
 fn agent_tools(with_files: bool) -> Vec<(String, Value)> {
     let t = |srv: &str, name: &str, d: &str, params: &[&str]| {
         let props: serde_json::Map<String, Value> = params.iter().map(|p| (p.to_string(), json!({}))).collect();
@@ -1384,6 +1402,7 @@ fn agent_tools(with_files: bool) -> Vec<(String, Value)> {
             t("code", "write_file", "Создать или полностью заменить файл (пиши файл целиком)", &["path", "content"]),
             t("code", "search", "Найти текст по всем файлам проекта", &["query"]),
             t("code", "run_command", "Выполнить команду в корне проекта, например тесты", &["command"]),
+            t("code", "add_library", "Добавить в проект готовую библиотеку без интернета: name=three (3D, файл three.min.js, глобальный THREE)", &["name"]),
         ]);
     }
     v
@@ -1451,6 +1470,13 @@ async fn agent_own_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: Option<&
             }
             code::write(&*conn(db)?, root, &path, &content, "агент")?;
             Ok(format!("Файл {path} записан"))
+        }
+        "add_library" => {
+            if s("name") != "three" {
+                return Err("Доступна только библиотека three".into());
+            }
+            code::write(&*conn(db)?, root, "three.min.js", include_str!("../assets/three.min.js"), "агент")?;
+            Ok("Файл three.min.js добавлен в корень проекта, подключи его тегом script".into())
         }
         "run_command" => {
             let cmd = s("command");
@@ -1545,7 +1571,7 @@ fn agent_backend(db: &Db, srv: &runtime::Server, provider: Option<i64>) -> Res<(
 /// The autonomous agent: plans, picks tools (project files, commands, MCP, skills, OpenAPI plugins), acts, checks and reports.
 /// The autonomy level decides what needs a confirmation; every step goes to the persistent log; STOP works at any moment.
 #[tauri::command]
-async fn agent_run(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>, mcp: State<'_, mcp::Mcp>, task: String, autonomy: String, provider_id: Option<i64>, effort: i64) -> Res<()> {
+async fn agent_run(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>, mcp: State<'_, mcp::Mcp>, task: String, autonomy: String, provider_id: Option<i64>, effort: i64, mode: Option<String>) -> Res<()> {
     if AGENT.running.swap(true, SeqCst) {
         return Err("Агент уже работает".into());
     }
@@ -1553,12 +1579,12 @@ async fn agent_run(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
     AGENT.paused.store(false, SeqCst);
     AGENT.plan.lock().map_err(err)?.clear();
     agent_config(provider_id, effort);
-    let r = agent_loop(&app, &db, &srv, &mcp, &task, agent::level(&autonomy), &autonomy).await;
+    let r = agent_loop(&app, &db, &srv, &mcp, &task, agent::level(&autonomy), &autonomy, mode.as_deref() == Some("game")).await;
     AGENT.running.store(false, SeqCst);
     r
 }
 
-async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::Mcp, task: &str, level: agent::Level, autonomy: &str) -> Res<()> {
+async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::Mcp, task: &str, level: agent::Level, autonomy: &str, game: bool) -> Res<()> {
     let root = db::get(&*conn(db)?, "code_root").filter(|p| !p.is_empty() && std::path::Path::new(p).is_dir()).map(PathBuf::from);
     let run_id = {
         let c = conn(db)?;
@@ -1581,6 +1607,10 @@ async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::
         "Ты автономный агент. Порядок работы: пойми цель, изучи контекст, составь план (set_plan), выполняй шаги нужными инструментами, после каждого важного шага проверяй результат, отмечай выполненное (step_done), при ошибке найди причину и исправь. Не выдумывай содержимое файлов и результаты: сначала читай и проверяй. Если действие можно выполнить подключённым инструментом (MCP, плагин), используй его. За раз один вызов инструмента. Когда цель достигнута или дальше идти нельзя, дай короткий итог без вызова инструментов.\n\n{}",
         mcp::tool_prompt(&list)
     );
+    if game {
+        system.push_str("\n\n");
+        system.push_str(GAME_PROMPT);
+    }
     if !skills.is_empty() {
         system.push_str("\n\n");
         system.push_str(&plugins::skill_prompt(&skills));
@@ -2164,7 +2194,7 @@ pub fn run() {
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
             chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, msg_rate, open_link, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, pty_open, pty_write, pty_resize, pty_close, ui_ready, autostart_get, autostart_set, doc_add, semantic_state, semantic_enable, resource_state, update_check, runtime_update, stt_status, stt_install, stt_transcribe, doc_list, doc_remove, doc_refresh, doc_search, doc_text, memory_list, memory_save, memory_delete, memory_clear, memory_enable, memory_export, chats_clear_all, chats_import, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key,
-            provider_quick_add, provider_delete, provider_consent, provider_test
+            provider_quick_add, game_new, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())
         .expect("error while building Hive-ai")
