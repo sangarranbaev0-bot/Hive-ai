@@ -1132,6 +1132,7 @@ fn agent_tools(with_files: bool) -> Vec<(String, Value)> {
     ];
     v.extend([
         t("docs", "search_docs", "Найти в проиндексированных документах пользователя (по словам), возвращает фрагменты с источниками", &["query"]),
+        t("pc", "ocr_image", "Распознать текст на картинке (png, jpg, bmp, gif) средствами Windows; путь в разрешённой папке", &["path"]),
         t("pc", "window_list", "Список открытых окон (программа и заголовок)", &[]),
         t("pc", "clipboard_get", "Прочитать текст из буфера обмена (всегда с подтверждением пользователя)", &[]),
         t("pc", "clipboard_set", "Записать текст в буфер обмена", &["text"]),
@@ -1174,7 +1175,7 @@ async fn agent_own_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: Option<&
         let hits = docs::search(&c, &s("query"), chat::active_project(&c), 5)?;
         return Ok(if hits.is_empty() { "Ничего не найдено".to_string() } else { hits.iter().map(|h| format!("{} (фрагмент {}):\n{}", h.name, h.n, h.text.chars().take(700).collect::<String>())).collect::<Vec<_>>().join("\n---\n") });
     }
-    if matches!(tool, "system_info" | "list_dir" | "find_files" | "make_dir" | "move_item" | "copy_item" | "trash_item" | "backup" | "open_item" | "window_list" | "clipboard_get" | "clipboard_set" | "screenshot" | "type_text" | "key_press" | "mouse_click") {
+    if matches!(tool, "system_info" | "list_dir" | "find_files" | "make_dir" | "move_item" | "copy_item" | "trash_item" | "backup" | "open_item" | "ocr_image" | "window_list" | "clipboard_get" | "clipboard_set" | "screenshot" | "type_text" | "key_press" | "mouse_click") {
         return agent_pc_tool(app, db, mcp, level, tool, args).await;
     }
     match tool {
@@ -1245,7 +1246,7 @@ async fn agent_pc_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, level: agent::L
     // input control and clipboard reading ask at every level, even "autonomous"
     let always = matches!(tool, "trash_item" | "clipboard_get" | "type_text" | "key_press" | "mouse_click") || (tool == "open_item" && (computer::is_executable(&s("target")) || s("target").starts_with("http")));
     let kind = match tool {
-        "system_info" | "list_dir" | "find_files" | "window_list" => Kind::Read,
+        "system_info" | "list_dir" | "find_files" | "window_list" | "ocr_image" => Kind::Read,
         "trash_item" | "clipboard_get" | "type_text" | "key_press" | "mouse_click" => Kind::Command,
         "open_item" if always => Kind::Command,
         _ => Kind::Write,
@@ -1268,6 +1269,7 @@ async fn agent_pc_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, level: agent::L
             "trash_item" => computer::trash(&allowed, &s("path"), code::now()),
             "backup" => computer::backup(&allowed, &s("path"), &s("zip")),
             "window_list" => computer::windows(),
+            "ocr_image" => computer::ocr(&allowed, &s("path")),
             "clipboard_get" => computer::clipboard_get(),
             "clipboard_set" => computer::clipboard_set(&s("text")),
             "screenshot" => computer::screenshot(&allowed, &s("path")),

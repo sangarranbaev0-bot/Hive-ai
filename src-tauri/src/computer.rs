@@ -308,6 +308,29 @@ pub fn mouse_click(x: i64, y: i64) -> Result<String, String> {
     Ok(format!("Клик в точке {x},{y}"))
 }
 
+/// Text from a picture with the OCR built into Windows 10/11 (languages of the user profile); nothing is downloaded or sent anywhere.
+pub fn ocr(allowed: &[PathBuf], path: &str) -> Result<String, String> {
+    let p = within(allowed, path)?;
+    if !p.is_file() || !["png", "jpg", "jpeg", "bmp", "gif"].contains(&p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str()) {
+        return Err("Нужен файл изображения (png, jpg, bmp, gif)".into());
+    }
+    let script = "Add-Type -AssemblyName System.Runtime.WindowsRuntime; \
+$null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]; \
+$null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Foundation,ContentType=WindowsRuntime]; \
+$null=[Windows.Storage.StorageFile,Windows.Foundation,ContentType=WindowsRuntime]; \
+$asTask=([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; \
+function Await($op,$t){ $task=$asTask.MakeGenericMethod($t).Invoke($null,@($op)); $task.Wait(-1) | Out-Null; $task.Result }; \
+$f=Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:NEXUS_TEXT)) ([Windows.Storage.StorageFile]); \
+$s=Await ($f.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]); \
+$d=Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s)) ([Windows.Graphics.Imaging.BitmapDecoder]); \
+$b=Await ($d.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]); \
+$e=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); \
+if(-not $e){ throw 'Нет языка распознавания: добавьте язык в настройках Windows' }; \
+(Await ($e.RecognizeAsync($b)) ([Windows.Media.Ocr.OcrResult])).Text";
+    let t = ps(script, &p.to_string_lossy())?;
+    Ok(if t.is_empty() { "Текст не найден".to_string() } else { t.chars().take(6000).collect() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
