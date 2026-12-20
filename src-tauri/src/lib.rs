@@ -1987,7 +1987,43 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
         let _ = app.emit("chat-token", json!({ "chat_id": chat_id, "token": "\n\n" }));
     }
     let _ = app.emit("chat-done", json!({ "chat_id": chat_id }));
+    if failure.is_none() {
+        if let cloud::Backend::Local(port) = backend {
+            ai_title(&app, chat_id, text, port);
+        }
+    }
     failure.map_or(Ok(()), Err)
+}
+
+/// Optional (setting `ai_titles`): the loaded local model names a new chat after its first answer.
+/// It runs in the background and gives up silently; the short automatic title stays.
+fn ai_title(app: &AppHandle, chat_id: i64, first: String, port: u16) {
+    let db = app.state::<Db>();
+    let sample = {
+        let Ok(c) = conn(&db) else { return };
+        if db::get(&c, "ai_titles").as_deref() != Some("1") {
+            return;
+        }
+        let m = chat::messages(&c, chat_id).unwrap_or_default();
+        let answer = m.iter().rev().find(|x| x.role == "assistant").map(|x| x.content.clone()).unwrap_or_default();
+        if m.iter().filter(|x| x.role == "user").count() != 1 || answer.is_empty() {
+            return;
+        }
+        format!("Вопрос: {}\nОтвет: {}", first.chars().take(400).collect::<String>(), answer.chars().take(400).collect::<String>())
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let body = json!({ "messages": [
+            { "role": "system", "content": "Придумай название чата из 2-5 слов на языке вопроса. Ответь только названием, без кавычек и точки." },
+            { "role": "user", "content": sample } ], "max_tokens": 20, "temperature": 0.3, "stream": false });
+        let Ok(r) = runtime::local().post(format!("http://127.0.0.1:{port}/v1/chat/completions")).timeout(std::time::Duration::from_secs(90)).json(&body).send().await else { return };
+        let Ok(v) = r.json::<Value>().await else { return };
+        let title = chat::clean_title(v["choices"][0]["message"]["content"].as_str().unwrap_or(""));
+        let db = app.state::<Db>();
+        if conn(&db).ok().and_then(|c| chat::set_ai_title(&c, chat_id, &first, &title).ok()).unwrap_or(0) > 0 {
+            let _ = app.emit("chat-title", json!({ "chat_id": chat_id }));
+        }
+    });
 }
 
 #[tauri::command]

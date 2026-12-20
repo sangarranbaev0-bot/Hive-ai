@@ -149,7 +149,9 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
       if (e.payload.chat_id === activeRef.current) setNote(e.payload.text);
     });
     const ap = listen<{ id: number; server: string; tool: string; args: unknown }>("mcp-approve", (e) => setAsk(e.payload));
+    const ti = listen("chat-title", () => void loadChats());
     return () => {
+      void ti.then((f) => f());
       void un.then((f) => f());
       void st.then((f) => f());
       void ap.then((f) => f());

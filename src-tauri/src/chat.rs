@@ -156,6 +156,20 @@ pub fn auto_title(c: &Connection, chat: i64, text: &str) -> R<()> {
     c.execute("UPDATE chats SET title = ?1 WHERE id = ?2 AND title = 'Новый чат'", params![title, chat]).map(|_| ())
 }
 
+/// A model-written title: first line, quotes and end punctuation removed, at most 60 characters. Empty when unusable.
+pub fn clean_title(raw: &str) -> String {
+    let line = raw.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let line = line.trim_start_matches(|ch: char| "#>*-_ `\"«“'".contains(ch)).trim_end_matches(|ch: char| ".,;:!?\"»”' `*".contains(ch));
+    let line = line.strip_prefix("Название:").map_or(line, str::trim);
+    if line.chars().count() > 60 { String::new() } else { line.to_string() }
+}
+
+/// Replaces the automatic title with the model's one, but only if the user has not renamed the chat meanwhile.
+pub fn set_ai_title(c: &Connection, chat: i64, first_text: &str, title: &str) -> R<usize> {
+    if title.is_empty() { return Ok(0); }
+    c.execute("UPDATE chats SET title = ?1 WHERE id = ?2 AND title = ?3", params![title, chat, short_title(first_text)])
+}
+
 /// Chats from a ChatGPT (`mapping`) or Claude (`chat_messages`) export file (conversations.json).
 /// Returns how many chats were added. Only user and assistant text is taken; the original dates are kept.
 pub fn import(c: &Connection, json: &str) -> Result<usize, String> {
@@ -355,6 +369,17 @@ mod tests {
         assert_eq!(cl.created, 1714566600);
         assert_eq!(messages(&c, cl.id).unwrap().len(), 2);
         assert!(import(&c, "не json").is_err() && import(&c, "{}").is_err());
+    }
+
+    #[test]
+    fn model_titles_are_cleaned_and_never_overwrite_a_rename() {
+        assert_eq!(clean_title("\"Поиск по документам\".\nещё строка"), "Поиск по документам");
+        assert_eq!(clean_title("Название: Рецепт борща!"), "Рецепт борща");
+        assert_eq!(clean_title(&"а".repeat(80)), "");
+        let c = crate::db::open(&std::env::temp_dir().join(format!("nexus-aititle-{}.db", std::process::id()))).unwrap();
+        c.execute("INSERT INTO chats(id, title) VALUES (901, 'привет, мир')", []).unwrap();
+        assert_eq!(set_ai_title(&c, 901, "привет, мир", "Приветствие").unwrap(), 1);
+        assert_eq!(set_ai_title(&c, 901, "привет, мир", "Другое").unwrap(), 0, "already replaced or renamed");
     }
 
     #[test]

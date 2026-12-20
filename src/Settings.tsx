@@ -146,7 +146,7 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
   const [dirsCheck, setDirsCheck] = useState<[string, boolean][]>([]);
 
   useEffect(() => {
-    void Promise.all(["default_effort", "default_length", "gpu_mode", "auto_cloud", "ctx_size", "agent_allow", "pc_dirs"].map(async (k) => [k, await invoke<string>("setting_get", { key: k })] as const)).then((r) => setV(Object.fromEntries(r)));
+    void Promise.all(["default_effort", "default_length", "gpu_mode", "auto_cloud", "ctx_size", "agent_allow", "pc_dirs", "ai_titles"].map(async (k) => [k, await invoke<string>("setting_get", { key: k })] as const)).then((r) => setV(Object.fromEntries(r)));
     void invoke<Provider[]>("provider_list").then(setProviders);
     void invoke<string>("setting_get", { key: "pc_dirs" }).then((t) => invoke<[string, boolean][]>("pc_dirs_check", { text: t }).then(setDirsCheck));
   }, []);
@@ -208,6 +208,7 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
               {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}
             </select>
           </label>
+          <label className="check"><input type="checkbox" checked={v.ai_titles === "1"} onChange={(e) => void put("ai_titles", e.target.checked ? "1" : "0")} /> Названия чатов пишет модель (после первого ответа, чуть нагружает слабый ПК; только локальная модель)</label>
           <label>Длина ответа для новых чатов
             <select value={v.default_length || "standard"} onChange={(e) => void put("default_length", e.target.value)}>
               <option value="short">Кратко</option>
