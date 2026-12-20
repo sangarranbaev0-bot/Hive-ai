@@ -8,14 +8,25 @@ pub struct Model {
     pub file: &'static str,
     pub size_gb: f32,
     pub ram_gb: f32,
+    /// transformer layers, for the GPU/CPU split
+    pub layers: u32,
+    /// "general" or "code"
+    pub profile: &'static str,
 }
 
-// shortcut: three small Qwen2.5 models, sizes approximate; real catalog and
-// checksums come with the Model Manager stage.
+const fn m(id: &'static str, name: &'static str, repo: &'static str, file: &'static str, size_gb: f32, ram_gb: f32, layers: u32, profile: &'static str) -> Model {
+    Model { id, name, repo, file, size_gb, ram_gb, layers, profile }
+}
+
+// shortcut: sizes and layer counts are approximate and the files are not pinned by hash in code
+// (SHA-256 is taken from Hugging Face at download time); the Update Center stage pins them.
 pub const CATALOG: &[Model] = &[
-    Model { id: "qwen2.5-0.5b", name: "Qwen2.5 0.5B Instruct (Q4_K_M)", repo: "Qwen/Qwen2.5-0.5B-Instruct-GGUF", file: "qwen2.5-0.5b-instruct-q4_k_m.gguf", size_gb: 0.4, ram_gb: 1.5 },
-    Model { id: "qwen2.5-1.5b", name: "Qwen2.5 1.5B Instruct (Q4_K_M)", repo: "Qwen/Qwen2.5-1.5B-Instruct-GGUF", file: "qwen2.5-1.5b-instruct-q4_k_m.gguf", size_gb: 1.1, ram_gb: 2.5 },
-    Model { id: "qwen2.5-3b", name: "Qwen2.5 3B Instruct (Q4_K_M)", repo: "Qwen/Qwen2.5-3B-Instruct-GGUF", file: "qwen2.5-3b-instruct-q4_k_m.gguf", size_gb: 2.0, ram_gb: 4.0 },
+    m("qwen2.5-0.5b", "Qwen2.5 0.5B Instruct (Q4_K_M)", "Qwen/Qwen2.5-0.5B-Instruct-GGUF", "qwen2.5-0.5b-instruct-q4_k_m.gguf", 0.4, 1.5, 24, "general"),
+    m("qwen2.5-1.5b", "Qwen2.5 1.5B Instruct (Q4_K_M)", "Qwen/Qwen2.5-1.5B-Instruct-GGUF", "qwen2.5-1.5b-instruct-q4_k_m.gguf", 1.1, 2.5, 28, "general"),
+    m("qwen2.5-3b", "Qwen2.5 3B Instruct (Q4_K_M)", "Qwen/Qwen2.5-3B-Instruct-GGUF", "qwen2.5-3b-instruct-q4_k_m.gguf", 2.0, 4.0, 36, "general"),
+    m("llama3.2-3b", "Llama 3.2 3B Instruct (Q4_K_M)", "bartowski/Llama-3.2-3B-Instruct-GGUF", "Llama-3.2-3B-Instruct-Q4_K_M.gguf", 2.0, 4.0, 28, "general"),
+    m("qwen2.5-coder-1.5b", "Qwen2.5 Coder 1.5B Instruct (Q4_K_M)", "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF", "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf", 1.1, 2.5, 28, "code"),
+    m("qwen2.5-coder-3b", "Qwen2.5 Coder 3B Instruct (Q4_K_M)", "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF", "qwen2.5-coder-3b-instruct-q4_k_m.gguf", 2.1, 4.0, 36, "code"),
 ];
 
 pub fn find(id: &str) -> Option<&'static Model> {
@@ -34,42 +45,102 @@ pub fn recommend(class: &str) -> &'static str {
     }
 }
 
-/// Auto Select, local only. Picks among installed models: the smallest for a simple message,
-/// the largest that fits in RAM for a complex one. Returns the model and the reason shown to the user.
-// shortcut: keyword/length heuristics over a general-purpose catalog; becomes benchmark-driven in the Benchmark stage.
-pub fn route<'a>(installed: &[&'a Model], text: &str, ram_gb: f64) -> Option<(&'a Model, &'static str)> {
+pub fn is_code(text: &str) -> bool {
+    let t = text.to_lowercase();
+    ["```", "def ", "function", "class ", "код", "функци", "скрипт", "python", "javascript", "rust", "sql", "ошибк", "debug", "compile"].iter().any(|k| t.contains(k))
+}
+
+pub fn is_hard(text: &str) -> bool {
+    let t = text.to_lowercase();
+    text.chars().count() > 300 || is_code(text) || ["алгоритм", "докаж", "проанализ", "сравни", "подробно", "почему"].iter().any(|k| t.contains(k))
+}
+
+/// Auto Select, local only. Picks among installed models: for a simple message the fastest (measured speed
+/// when known, else the smallest); for a complex one the strongest that fits in RAM, a code model for code.
+/// `speed(id)` is the measured tokens/s. Returns the model and the reason shown to the user.
+// shortcut: strength = file size; no quality benchmark yet (Benchmark stage).
+pub fn route<'a>(installed: &[&'a Model], text: &str, ram_gb: f64, speed: impl Fn(&str) -> Option<f64>) -> Option<(&'a Model, &'static str)> {
     let mut fit: Vec<&Model> = installed.iter().copied().filter(|m| (m.ram_gb as f64) <= ram_gb * 0.85).collect();
     if fit.is_empty() {
         fit = installed.to_vec();
     }
     fit.sort_by(|a, b| a.size_gb.total_cmp(&b.size_gb));
-    let t = text.to_lowercase();
-    let hard = text.chars().count() > 300
-        || ["```", "def ", "function", "class ", "ошибк", "алгоритм", "код", "докаж", "проанализ", "сравни", "подробно", "почему", "debug"]
-            .iter()
-            .any(|k| t.contains(k));
     if fit.len() == 1 {
         return Some((fit[0], "установлена одна подходящая модель"));
     }
-    if hard {
-        fit.last().map(|m| (*m, "сложный запрос: берётся самая сильная из установленных"))
-    } else {
-        fit.first().map(|m| (*m, "простой запрос: берётся самая быстрая модель"))
+    if is_code(text) {
+        if let Some(m) = fit.iter().rev().find(|m| m.profile == "code") {
+            return Some((m, "код: берётся специализированная модель"));
+        }
     }
+    if is_hard(text) {
+        let general: Vec<&Model> = fit.iter().copied().filter(|m| m.profile == "general").collect();
+        return general.last().or(fit.last()).map(|m| (*m, "сложный запрос: берётся самая сильная из установленных"));
+    }
+    if fit.iter().all(|m| speed(m.id).is_some()) {
+        return fit.iter().max_by(|a, b| speed(a.id).unwrap().total_cmp(&speed(b.id).unwrap())).map(|m| (*m, "простой запрос: берётся самая быстрая по замеру"));
+    }
+    fit.first().map(|m| (*m, "простой запрос: берётся самая быстрая модель"))
+}
+
+/// Layers to offload to the GPU: 99 = everything, 0 = none, between = hybrid (the rest runs on the CPU).
+pub fn gpu_layers(m: &Model, vram_gb: f64) -> u32 {
+    let usable = vram_gb * 0.85 - 0.6; // room for the context cache and the driver
+    let size = m.size_gb as f64;
+    if usable >= size * 1.1 {
+        99
+    } else if usable < size * 0.1 {
+        0
+    } else {
+        ((m.layers as f64 * usable / size).floor() as u32).clamp(1, m.layers.saturating_sub(1))
+    }
+}
+
+/// Rough speed in tokens/s before any measurement.
+// shortcut: memory-bandwidth rule of thumb by PC class, not a measurement; replaced by the measured value after the first reply.
+pub fn estimate_tps(m: &Model, class: &str, ngl: u32) -> f64 {
+    let bw: f64 = match class {
+        "A" => 300.0,
+        "B" => 200.0,
+        "C" => 100.0,
+        "D" => 20.0,
+        "E" => 12.0,
+        _ => 8.0,
+    };
+    let bw = if ngl >= 99 { bw } else { bw.min(20.0) };
+    (0.6 * bw / m.size_gb as f64 * 10.0).round() / 10.0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn all() -> Vec<&'static Model> {
+        CATALOG.iter().collect()
+    }
+
     #[test]
-    fn router_picks_by_complexity_and_ram() {
-        let all: Vec<&Model> = CATALOG.iter().collect();
-        assert_eq!(route(&all, "привет", 16.0).unwrap().0.id, "qwen2.5-0.5b");
-        assert_eq!(route(&all, "найди ошибку в моём коде", 16.0).unwrap().0.id, "qwen2.5-3b");
-        // 3B needs ~4 GB; with 4 GB of RAM it does not fit, so the 1.5B is the strongest allowed
-        assert_eq!(route(&all, "найди ошибку в моём коде", 4.0).unwrap().0.id, "qwen2.5-1.5b");
-        assert_eq!(route(&[&CATALOG[1]], "привет", 8.0).unwrap().0.id, "qwen2.5-1.5b");
-        assert!(route(&[], "x", 8.0).is_none());
+    fn router_picks_by_complexity_ram_code_and_speed() {
+        let none = |_: &str| None;
+        let a = all();
+        assert_eq!(route(&a, "привет", 16.0, none).unwrap().0.id, "qwen2.5-0.5b");
+        assert_eq!(route(&a, "докажи теорему", 16.0, none).unwrap().0.id, "llama3.2-3b");
+        assert_eq!(route(&a, "найди ошибку в моём коде", 16.0, none).unwrap().0.id, "qwen2.5-coder-3b");
+        // 3B needs ~4 GB; with 4 GB of RAM it does not fit
+        assert_eq!(route(&a, "найди ошибку в моём коде", 4.0, none).unwrap().0.id, "qwen2.5-coder-1.5b");
+        assert_eq!(route(&[&CATALOG[1]], "привет", 8.0, none).unwrap().0.id, "qwen2.5-1.5b");
+        assert!(route(&[], "x", 8.0, none).is_none());
+        let fast = |id: &str| Some(if id == "qwen2.5-1.5b" { 30.0 } else { 10.0 });
+        let two = [&CATALOG[0], &CATALOG[1]];
+        assert_eq!(route(&two, "привет", 8.0, fast).unwrap().0.id, "qwen2.5-1.5b");
+    }
+
+    #[test]
+    fn gpu_split() {
+        let m3 = find("qwen2.5-3b").unwrap();
+        assert_eq!(gpu_layers(m3, 4.0), 99); // GTX 1050 Ti 4 GB: 3B fits entirely
+        assert_eq!(gpu_layers(m3, 2.0), 19); // hybrid
+        assert_eq!(gpu_layers(m3, 0.5), 0);
+        assert!(estimate_tps(m3, "C", 99) > estimate_tps(m3, "C", 10));
     }
 }

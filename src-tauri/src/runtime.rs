@@ -69,14 +69,39 @@ pub async fn remote_sha256(url: &str) -> Option<String> {
 }
 
 /// Downloads to `dest`; when `expected` (SHA-256) is given, the file is verified before it replaces anything.
+/// Set by the "pause" button; the running download stops and keeps its .part file.
+pub static PAUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub async fn download(app: &AppHandle, url: &str, dest: &Path, label: &str, expected: Option<&str>) -> Result<(), String> {
-    let resp = net().get(url).send().await.map_err(err)?.error_for_status().map_err(err)?;
-    let total = resp.content_length().unwrap_or(0);
+    PAUSE.store(false, std::sync::atomic::Ordering::SeqCst);
     tokio::fs::create_dir_all(dest.parent().unwrap()).await.map_err(err)?;
     let part = dest.with_extension("part");
-    let mut f = tokio::fs::File::create(&part).await.map_err(err)?;
-    let (mut done, mut last) = (0u64, 0u64);
+    let have = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+    let mut req = net().get(url);
+    if have > 0 {
+        req = req.header("Range", format!("bytes={have}-"));
+    }
+    let resp = req.send().await.map_err(err)?.error_for_status().map_err(err)?;
+    let resumed = have > 0 && resp.status().as_u16() == 206;
     let mut hasher = Sha256::new();
+    let mut done = 0u64;
+    let mut f = if resumed {
+        let mut old = tokio::fs::File::open(&part).await.map_err(err)?;
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = tokio::io::AsyncReadExt::read(&mut old, &mut buf).await.map_err(err)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        done = have;
+        tokio::fs::OpenOptions::new().append(true).open(&part).await.map_err(err)?
+    } else {
+        tokio::fs::File::create(&part).await.map_err(err)?
+    };
+    let total = resp.content_length().unwrap_or(0) + if resumed { have } else { 0 };
+    let mut last = done;
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(err)?;
@@ -86,12 +111,16 @@ pub async fn download(app: &AppHandle, url: &str, dest: &Path, label: &str, expe
         if done - last > 1 << 20 {
             last = done;
             let _ = app.emit("progress", Progress { label, done, total });
+            if PAUSE.load(std::sync::atomic::Ordering::SeqCst) {
+                f.flush().await.map_err(err)?;
+                return Err("paused".into());
+            }
         }
     }
     f.flush().await.map_err(err)?;
     drop(f);
     if total > 0 && done != total {
-        return Err("Загрузка прервана, повторите".into());
+        return Err("Загрузка прервана, нажмите «Продолжить»".into());
     }
     if let Some(want) = expected {
         let got: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();

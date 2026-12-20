@@ -21,16 +21,53 @@ pub struct Msg {
 
 type R<T> = rusqlite::Result<T>;
 
+/// New chat with the user's default effort and answer length.
 pub fn create(c: &Connection) -> R<i64> {
-    c.execute("INSERT INTO chats(title) VALUES ('Новый чат')", [])?;
+    let effort = crate::db::get(c, "default_effort").and_then(|v| v.parse::<i64>().ok()).unwrap_or(3).clamp(1, 5);
+    let length = crate::db::get(c, "default_length").unwrap_or_else(|| "standard".into());
+    c.execute("INSERT INTO chats(title, effort, length) VALUES ('Новый чат', ?1, ?2)", params![effort, length])?;
     Ok(c.last_insert_rowid())
 }
 
+fn chat_row(r: &rusqlite::Row) -> R<Chat> {
+    Ok(Chat { id: r.get(0)?, title: r.get(1)?, provider_id: r.get(2)?, effort: r.get(3)?, length: r.get(4)?, auto_model: r.get(5)? })
+}
+
+const CHAT_COLS: &str = "id, title, provider_id, effort, length, auto_model";
+
+/// Chats whose title or any message contains `q` (case-insensitive for ASCII; SQLite LIKE).
+pub fn search(c: &Connection, q: &str) -> R<Vec<Chat>> {
+    let like = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+    let mut s = c.prepare(&format!(
+        "SELECT {CHAT_COLS} FROM chats WHERE archived = 0 AND (title LIKE ?1 ESCAPE '\\'
+         OR id IN (SELECT chat_id FROM messages WHERE content LIKE ?1 ESCAPE '\\')) ORDER BY id DESC"
+    ))?;
+    let rows = s.query_map([like], chat_row)?;
+    rows.collect()
+}
+
+pub fn rename(c: &Connection, id: i64, title: &str) -> R<()> {
+    let t: String = title.trim().chars().take(80).collect();
+    if t.is_empty() {
+        return Ok(());
+    }
+    c.execute("UPDATE chats SET title = ?1 WHERE id = ?2", params![t, id]).map(|_| ())
+}
+
+/// (title, Markdown text of the whole chat)
+pub fn export_md(c: &Connection, id: i64) -> R<(String, String)> {
+    let title: String = c.query_row("SELECT title FROM chats WHERE id = ?1", [id], |r| r.get(0))?;
+    let mut out = format!("# {title}\n\n");
+    for m in messages(c, id)? {
+        let who = if m.role == "user" { "Вы".to_string() } else { m.model.unwrap_or_else(|| "Ассистент".into()) };
+        out.push_str(&format!("**{who}**\n\n{}\n\n---\n\n", m.content));
+    }
+    Ok((title, out))
+}
+
 pub fn list(c: &Connection) -> R<Vec<Chat>> {
-    let mut s = c.prepare("SELECT id, title, provider_id, effort, length, auto_model FROM chats WHERE archived = 0 ORDER BY id DESC")?;
-    let rows = s.query_map([], |r| {
-        Ok(Chat { id: r.get(0)?, title: r.get(1)?, provider_id: r.get(2)?, effort: r.get(3)?, length: r.get(4)?, auto_model: r.get(5)? })
-    })?;
+    let mut s = c.prepare(&format!("SELECT {CHAT_COLS} FROM chats WHERE archived = 0 ORDER BY id DESC"))?;
+    let rows = s.query_map([], chat_row)?;
     rows.collect()
 }
 
@@ -113,6 +150,15 @@ mod tests {
         assert_eq!(list(&c).unwrap()[0].title, "привет, мир");
         assert_eq!(recent(&c, id, 1).unwrap()[0].1, "здравствуй");
         assert_eq!(messages(&c, id).unwrap().len(), 2);
+        assert_eq!(search(&c, "здравств").unwrap().len(), 1);
+        assert!(search(&c, "100%").unwrap().is_empty());
+        rename(&c, id, "  Новое имя ").unwrap();
+        let (t, md) = export_md(&c, id).unwrap();
+        assert_eq!(t, "Новое имя");
+        assert!(md.starts_with("# Новое имя") && md.contains("здравствуй"));
+        crate::db::set(&c, "default_effort", "5").unwrap();
+        let id2 = create(&c).unwrap();
+        assert_eq!(options_of(&c, id2).unwrap().effort, 5);
         delete(&c, id).unwrap();
         assert!(messages(&c, id).unwrap().is_empty());
         std::fs::remove_dir_all(dir).ok();

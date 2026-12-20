@@ -36,6 +36,21 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE chats ADD COLUMN effort INTEGER NOT NULL DEFAULT 3;
      ALTER TABLE chats ADD COLUMN length TEXT NOT NULL DEFAULT 'standard';
      ALTER TABLE chats ADD COLUMN auto_model INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE providers ADD COLUMN price_in REAL NOT NULL DEFAULT 0;
+     ALTER TABLE providers ADD COLUMN price_out REAL NOT NULL DEFAULT 0;
+     ALTER TABLE providers ADD COLUMN budget REAL NOT NULL DEFAULT 0;
+     ALTER TABLE providers ADD COLUMN req_template TEXT NOT NULL DEFAULT '';
+     ALTER TABLE providers ADD COLUMN resp_path TEXT NOT NULL DEFAULT '';
+     ALTER TABLE providers ADD COLUMN vision INTEGER;
+     ALTER TABLE providers ADD COLUMN tools INTEGER;
+     CREATE TABLE usage (
+        id INTEGER PRIMARY KEY,
+        provider_id INTEGER NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+        ts INTEGER NOT NULL DEFAULT (unixepoch()),
+        tin INTEGER NOT NULL,
+        tout INTEGER NOT NULL,
+        cost REAL NOT NULL
+     );",
 ];
 
 #[derive(Serialize)]

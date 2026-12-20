@@ -48,14 +48,27 @@ struct SetupInfo {
     hw: hw::Hardware,
     models: &'static [models::Model],
     recommended: &'static str,
+    profile: &'static str,
+}
+
+static HW: std::sync::OnceLock<hw::Hardware> = std::sync::OnceLock::new();
+
+/// Hardware is probed once per run (nvidia-smi / PowerShell are slow).
+async fn hardware(app: &AppHandle) -> Res<hw::Hardware> {
+    if let Some(h) = HW.get() {
+        return Ok(h.clone());
+    }
+    let dir = data_dir(app)?;
+    let h = tokio::task::spawn_blocking(move || hw::detect(&dir)).await.map_err(err)?;
+    Ok(HW.get_or_init(|| h).clone())
 }
 
 #[tauri::command]
 async fn setup_info(app: AppHandle) -> Res<SetupInfo> {
-    let dir = data_dir(&app)?;
-    let hw = tokio::task::spawn_blocking(move || hw::detect(&dir)).await.map_err(err)?;
+    let hw = hardware(&app).await?;
     let recommended = models::recommend(&hw.class);
-    Ok(SetupInfo { hw, models: models::CATALOG, recommended })
+    let profile = hw::profile(&hw.class);
+    Ok(SetupInfo { hw, models: models::CATALOG, recommended, profile })
 }
 
 #[derive(Serialize)]
@@ -80,18 +93,34 @@ fn installed_ids(dir: &std::path::Path) -> Vec<&'static models::Model> {
     models::CATALOG.iter().filter(|m| dir.join("models").join(m.file).exists()).collect()
 }
 
-/// Starts llama-server with the given installed model (GPU offload first, CPU as fallback).
-async fn launch(app: &AppHandle, srv: &runtime::Server, id: &str) -> Res<()> {
+fn speed_of(db: &Db, id: &str) -> Option<f64> {
+    db::get(&*conn(db).ok()?, &format!("speed_{id}")).and_then(|v| v.parse().ok())
+}
+
+/// Starts llama-server with the given installed model. GPU layers come from the VRAM budget
+/// (everything, a hybrid split, or none); if the GPU start fails it falls back to the CPU.
+async fn launch(app: &AppHandle, db: &Db, srv: &runtime::Server, id: &str) -> Res<()> {
     let m = models::find(id).ok_or("Неизвестная модель")?;
     let dir = data_dir(app)?;
     let path = dir.join("models").join(m.file);
     if !path.exists() {
         return Err("Модель не установлена".into());
     }
-    let d = dir.clone();
-    let gpu = tokio::task::spawn_blocking(move || hw::detect(&d).gpu.is_some()).await.map_err(err)?;
+    let h = hardware(app).await?;
+    let cpu_only = {
+        let c = conn(db)?;
+        if hw::changed(&c, &hw::fingerprint(&h)) {
+            let rec = models::find(models::recommend(&h.class)).map_or("", |m| m.name);
+            let _ = db::set(&c, "hw_notice", &format!("Железо изменилось: профиль {} (класс {}). Рекомендуемая модель: {rec}.", hw::profile(&h.class), h.class));
+        }
+        db::get(&c, "gpu_mode").as_deref() == Some("cpu")
+    };
+    let ngl = match (&h.gpu, cpu_only) {
+        (Some(g), false) => g.vram_mb.map_or(99, |v| models::gpu_layers(m, v as f64 / 1024.0)),
+        _ => 0,
+    };
     let exe = runtime::exe(&dir.join("runtime"));
-    if gpu && srv.start(&exe, &path, 99).await.is_ok() {
+    if ngl > 0 && srv.start(&exe, &path, ngl).await.is_ok() {
     } else {
         srv.start(&exe, &path, 0).await?;
     }
@@ -100,9 +129,68 @@ async fn launch(app: &AppHandle, srv: &runtime::Server, id: &str) -> Res<()> {
     Ok(())
 }
 
+/// Catalog with, for this PC: GPU layers, estimated and measured speed, whether it fits in RAM.
 #[tauri::command]
-fn catalog() -> &'static [models::Model] {
-    models::CATALOG
+async fn catalog(app: AppHandle, db: State<'_, Db>) -> Res<Vec<Value>> {
+    let h = hardware(&app).await?;
+    let vram = h.gpu.as_ref().and_then(|g| g.vram_mb).map(|v| v as f64 / 1024.0);
+    Ok(models::CATALOG
+        .iter()
+        .map(|m| {
+            let ngl = match (&h.gpu, vram) {
+                (Some(_), Some(v)) => models::gpu_layers(m, v),
+                (Some(_), None) => 99,
+                _ => 0,
+            };
+            let mut v = serde_json::to_value(m).unwrap_or_default();
+            v["ngl"] = json!(ngl);
+            v["est_tps"] = json!(models::estimate_tps(m, &h.class, ngl));
+            v["speed"] = json!(speed_of(&db, m.id));
+            v["fits"] = json!((m.ram_gb as f64) <= h.ram_gb * 0.95);
+            v
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn download_pause() {
+    runtime::PAUSE.store(true, SeqCst);
+}
+
+/// One-time message after the hardware changed; reading it clears it.
+#[tauri::command]
+fn hw_notice_take(db: State<Db>) -> Res<Option<String>> {
+    let c = conn(&db)?;
+    let n = db::get(&c, "hw_notice").filter(|n| !n.is_empty());
+    if n.is_some() {
+        db::set(&c, "hw_notice", "").map_err(err)?;
+    }
+    Ok(n)
+}
+
+const SETTING_KEYS: &[&str] = &["default_effort", "default_length", "gpu_mode", "auto_cloud"];
+
+#[tauri::command]
+fn setting_get(db: State<Db>, key: String) -> Res<String> {
+    if !SETTING_KEYS.contains(&key.as_str()) {
+        return Err("Неизвестная настройка".into());
+    }
+    Ok(db::get(&*conn(&db)?, &key).unwrap_or_default())
+}
+
+#[tauri::command]
+fn setting_set(db: State<Db>, key: String, value: String) -> Res<()> {
+    let ok = match key.as_str() {
+        "default_effort" => matches!(value.as_str(), "1" | "2" | "3" | "4" | "5"),
+        "default_length" => ["short", "standard", "detailed", "max"].contains(&value.as_str()),
+        "gpu_mode" => ["auto", "cpu"].contains(&value.as_str()),
+        "auto_cloud" => value.is_empty() || value.parse::<i64>().is_ok(),
+        _ => false,
+    };
+    if !ok {
+        return Err("Недопустимое значение настройки".into());
+    }
+    db::set(&*conn(&db)?, &key, &value).map_err(err)
 }
 
 /// Called only after the user pressed "install" (consent to download).
@@ -132,7 +220,7 @@ async fn start_model(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::
         return Ok(());
     }
     let id = db::get(&*conn(&db)?, "active_model").ok_or("Модель не выбрана")?;
-    launch(&app, &srv, &id).await
+    launch(&app, &db, &srv, &id).await
 }
 
 /// Makes an installed model the default one and restarts the engine with it.
@@ -140,7 +228,7 @@ async fn start_model(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::
 async fn activate_model(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>, id: String) -> Res<()> {
     models::find(&id).ok_or("Неизвестная модель")?;
     db::set(&*conn(&db)?, "active_model", &id).map_err(err)?;
-    launch(&app, &srv, &id).await
+    launch(&app, &db, &srv, &id).await
 }
 
 #[tauri::command]
@@ -167,6 +255,31 @@ fn chat_list(db: State<Db>) -> Res<Vec<chat::Chat>> {
 #[tauri::command]
 fn chat_create(db: State<Db>) -> Res<i64> {
     chat::create(&*conn(&db)?).map_err(err)
+}
+
+#[tauri::command]
+fn chat_rename(db: State<Db>, id: i64, title: String) -> Res<()> {
+    chat::rename(&*conn(&db)?, id, &title).map_err(err)
+}
+
+#[tauri::command]
+fn chat_search(db: State<Db>, q: String) -> Res<Vec<chat::Chat>> {
+    if q.trim().is_empty() {
+        return chat::list(&*conn(&db)?).map_err(err);
+    }
+    chat::search(&*conn(&db)?, q.trim()).map_err(err)
+}
+
+/// Writes the chat as Markdown to <app data>/exports and returns where, plus the text for the clipboard.
+#[tauri::command]
+fn chat_export(app: AppHandle, db: State<Db>, id: i64) -> Res<Value> {
+    let (title, text) = chat::export_md(&*conn(&db)?, id).map_err(err)?;
+    let safe: String = title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).take(60).collect();
+    let dir = data_dir(&app)?.join("exports");
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let path = dir.join(format!("{}-{id}.md", safe.trim()));
+    std::fs::write(&path, &text).map_err(err)?;
+    Ok(json!({ "path": path.to_string_lossy(), "text": text }))
 }
 
 #[tauri::command]
@@ -244,6 +357,20 @@ async fn provider_test(db: State<'_, Db>, id: i64) -> Res<Vec<String>> {
     cloud::list_models(&p, secrets::get(id)).await
 }
 
+/// Checks whether the model accepts images and calls tools; the result is stored with the provider.
+#[tauri::command]
+async fn provider_probe(db: State<'_, Db>, id: i64) -> Res<()> {
+    let p = {
+        let c = conn(&db)?;
+        if external_off(&c) {
+            return Err("Внешние API отключены в настройках".into());
+        }
+        providers::get(&c, id).map_err(err)?
+    };
+    let (vision, tools) = cloud::probe(&p, secrets::get(id)).await?;
+    providers::set_caps(&*conn(&db)?, id, vision, tools).map_err(err)
+}
+
 #[tauri::command]
 fn chat_set_options(db: State<Db>, chat_id: i64, provider_id: Option<i64>, auto: bool, effort: i64, length: String) -> Res<()> {
     if !["short", "standard", "detailed", "max"].contains(&length.as_str()) {
@@ -315,51 +442,67 @@ async fn orchestrate(
     b.stream(history, &Opts { system: sys(guide), max_tokens, temperature: temp }, stop, token).await
 }
 
+/// May this provider be used right now: external APIs on, enabled, consent given, monthly budget not spent.
+fn usable(c: &rusqlite::Connection, p: &providers::Provider) -> Res<()> {
+    if external_off(c) {
+        return Err("Внешние API отключены в настройках".into());
+    }
+    if !p.enabled {
+        return Err("Провайдер отключён".into());
+    }
+    if !p.cloud_consent {
+        return Err("Нет согласия на отправку данных этому провайдеру".into());
+    }
+    let (_, spent) = providers::usage_month(c, p.id).map_err(err)?;
+    if p.budget > 0.0 && spent >= p.budget {
+        return Err(format!("Месячный бюджет провайдера исчерпан ({spent:.2} из {})", p.budget));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Server>, chat_id: i64, text: String) -> Res<()> {
     let status = |s: &str| {
         let _ = app.emit("chat-status", json!({ "chat_id": chat_id, "text": s }));
     };
     // Checks first, so a refused send leaves no stray message behind.
-    let (opts, provider) = {
+    let (opts, cloud_p) = {
         let c = conn(&db)?;
         let o = chat::options_of(&c, chat_id).map_err(err)?;
-        let provider = match o.provider_id {
+        let p = match o.provider_id {
             Some(pid) => {
                 let p = providers::get(&c, pid).map_err(err)?;
-                if external_off(&c) {
-                    return Err("Внешние API отключены в настройках".into());
-                }
-                if !p.enabled {
-                    return Err("Провайдер отключён".into());
-                }
-                if !p.cloud_consent {
-                    return Err("Нет согласия на отправку данных этому провайдеру".into());
-                }
+                usable(&c, &p)?;
                 Some(p)
             }
+            // Auto Select may hand a hard request to the cloud provider chosen in Settings.
+            None if o.auto_model && models::is_hard(&text) => db::get(&c, "auto_cloud")
+                .and_then(|v| v.parse::<i64>().ok())
+                .and_then(|pid| providers::get(&c, pid).ok())
+                .filter(|p| usable(&c, p).is_ok()),
             None => None,
         };
-        (o, provider)
+        (o, p)
     };
-    let (backend, label) = match provider {
+    let (backend, label) = match &cloud_p {
         Some(p) => {
-            let label = format!("{} · {}", p.name, p.model);
-            (cloud::Backend::Cloud(p.clone(), secrets::get(p.id)), label)
+            if opts.provider_id.is_none() {
+                status(&format!("Auto Select: сложный запрос уходит в облако ({})", p.name));
+            }
+            (cloud::Backend::Cloud(p.clone(), secrets::get(p.id)), format!("{} · {}", p.name, p.model))
         }
         None => {
             if opts.auto_model {
-                // Local only: Auto Select never sends data to an external API.
-                let dir = data_dir(&app)?;
-                let installed = installed_ids(&dir);
+                // Local routing: nothing leaves the PC.
+                let installed = installed_ids(&data_dir(&app)?);
                 let ram = tokio::task::spawn_blocking(hw::total_ram_gb).await.map_err(err)?;
-                let (m, why) = models::route(&installed, &text, ram).ok_or("Нет установленных моделей")?;
+                let (m, why) = models::route(&installed, &text, ram, |id| speed_of(&db, id)).ok_or("Нет установленных моделей")?;
                 let same = srv.alive() && srv.model_id.lock().map_err(err)?.as_str() == m.id;
                 if same {
                     status(&format!("Auto Select: {} ({why})", m.name));
                 } else {
                     status(&format!("Auto Select: {} ({why}). Переключаю модель, это займёт до минуты…", m.name));
-                    launch(&app, &srv, m.id).await?;
+                    launch(&app, &db, &srv, m.id).await?;
                 }
             }
             let port = srv.port.load(SeqCst);
@@ -386,12 +529,43 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
         _ => (None, None),
     };
     srv.stop_flag.store(false, SeqCst);
+    // (token count, first token time, last token time)
+    let timing = Mutex::new((0u32, None::<std::time::Instant>, None::<std::time::Instant>));
     let (out, failure) = orchestrate(&backend, &history, opts.effort, len_sys, max_tokens, &srv.stop_flag, status, |t| {
+        if let Ok(mut g) = timing.lock() {
+            let now = std::time::Instant::now();
+            g.0 += 1;
+            g.1.get_or_insert(now);
+            g.2 = Some(now);
+        }
         let _ = app.emit("chat-token", json!({ "chat_id": chat_id, "token": t }));
     })
     .await;
-    if !out.is_empty() {
-        chat::add(&*conn(&db)?, chat_id, "assistant", &out, Some(&label)).map_err(err)?;
+    {
+        let c = conn(&db)?;
+        if !out.is_empty() {
+            chat::add(&c, chat_id, "assistant", &out, Some(&label)).map_err(err)?;
+        }
+        match &cloud_p {
+            Some(p) => {
+                let tin: i64 = history.iter().map(|m| providers::est_tokens(m["content"].as_str().unwrap_or(""))).sum();
+                let _ = providers::add_usage(&c, p, tin, providers::est_tokens(&out));
+            }
+            // Measured speed feeds Auto Select and the Models window. Streams of a few tokens are too noisy.
+            None => {
+                let (n, first, last) = timing.lock().map(|g| *g).unwrap_or_default();
+                if let (Some(a), Some(b), 8..) = (first, last, n) {
+                    let dt = b.duration_since(a).as_secs_f64();
+                    let id = srv.model_id.lock().map(|g| g.clone()).unwrap_or_default();
+                    if dt > 0.3 && !id.is_empty() {
+                        let tps = (n - 1) as f64 / dt;
+                        let key = format!("speed_{id}");
+                        let avg = db::get(&c, &key).and_then(|v| v.parse::<f64>().ok()).map_or(tps, |o| (o + tps) / 2.0);
+                        let _ = db::set(&c, &key, &format!("{avg:.1}"));
+                    }
+                }
+            }
+        }
     }
     let _ = app.emit("chat-done", json!({ "chat_id": chat_id }));
     failure.map_or(Ok(()), Err)
@@ -411,7 +585,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
-            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, external_get, external_set, provider_list,
+            chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_export, provider_probe, external_get, external_set, provider_list,
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())

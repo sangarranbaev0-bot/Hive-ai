@@ -68,6 +68,11 @@ fn with_system(history: &[Value], system: &Option<String>) -> Vec<Value> {
 impl Backend {
     /// Streams the answer; `on_token` gets each piece. Returns (text so far, error).
     pub async fn stream(&self, history: &[Value], o: &Opts, stop: &AtomicBool, mut on_token: impl FnMut(&str)) -> (String, Option<String>) {
+        if let Backend::Cloud(p, key) = self {
+            if p.kind == "custom" {
+                return custom_call(p, key.as_deref(), history, o, &mut on_token).await;
+            }
+        }
         let mut out = String::new();
         let anthropic = matches!(self, Backend::Cloud(p, _) if p.kind == "anthropic");
         let sent = match self {
@@ -126,6 +131,90 @@ impl Backend {
     }
 }
 
+/// Custom REST: one non-streaming call built from the user's template; the whole answer arrives at once.
+async fn custom_call(p: &Provider, key: Option<&str>, history: &[Value], o: &Opts, on_token: &mut impl FnMut(&str)) -> (String, Option<String>) {
+    let mut lines: Vec<String> = o.system.iter().cloned().collect();
+    if history.len() == 1 {
+        lines.push(history[0]["content"].as_str().unwrap_or("").to_string());
+    } else {
+        for m in history {
+            let who = if m["role"] == "assistant" { "Ассистент" } else { "Пользователь" };
+            lines.push(format!("{who}: {}", m["content"].as_str().unwrap_or("")));
+        }
+    }
+    let body = crate::providers::render_template(&p.req_template, &p.model, &lines.join("\n"));
+    let r = async {
+        let rb = request(p, key, reqwest::Method::POST, "")?.header("content-type", "application/json").body(body);
+        let text = checked(rb).await?.text().await.map_err(err)?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| format!("Ответ не JSON: {e}"))?;
+        crate::providers::dig(&v, &p.resp_path)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("В ответе нет текста по пути {}", p.resp_path))
+    }
+    .await;
+    match r {
+        Ok(t) => {
+            on_token(&t);
+            (t, None)
+        }
+        Err(e) => (String::new(), Some(e)),
+    }
+}
+
+const PNG_1X1: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+/// Sends two tiny test requests: does the model accept images, does it call a tool. Costs a few tokens.
+/// An HTTP 400/422 means "not supported"; auth and network errors are returned as errors.
+pub async fn probe(p: &Provider, key: Option<String>) -> Result<(Option<bool>, Option<bool>), String> {
+    if p.kind == "custom" {
+        return Ok((None, None));
+    }
+    let anthropic = p.kind == "anthropic";
+    let path = if anthropic { "/messages" } else { "/chat/completions" };
+    let call = |body: Value| {
+        let key = key.clone();
+        async move {
+            let rb = request(p, key.as_deref(), reqwest::Method::POST, path)?.json(&body);
+            let resp = rb.send().await.map_err(err)?;
+            let st = resp.status();
+            if st.is_success() {
+                return Ok(Some(resp.json::<Value>().await.map_err(err)?));
+            }
+            if st.as_u16() == 400 || st.as_u16() == 422 {
+                return Ok(None);
+            }
+            Err(format!("{st}: {}", resp.text().await.unwrap_or_default().chars().take(200).collect::<String>()))
+        }
+    };
+    let (vb, tb) = if anthropic {
+        (
+            json!({ "model": p.model, "max_tokens": 10, "messages": [{ "role": "user", "content": [
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": PNG_1X1 } },
+                { "type": "text", "text": "Reply OK" }] }] }),
+            json!({ "model": p.model, "max_tokens": 100, "messages": [{ "role": "user", "content": "Call the ping function." }],
+                "tools": [{ "name": "ping", "description": "ping", "input_schema": { "type": "object", "properties": {} } }] }),
+        )
+    } else {
+        (
+            json!({ "model": p.model, "max_tokens": 10, "messages": [{ "role": "user", "content": [
+                { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{PNG_1X1}") } },
+                { "type": "text", "text": "Reply OK" }] }] }),
+            json!({ "model": p.model, "max_tokens": 100, "messages": [{ "role": "user", "content": "Call the ping function." }],
+                "tools": [{ "type": "function", "function": { "name": "ping", "description": "ping", "parameters": { "type": "object", "properties": {} } } }] }),
+        )
+    };
+    let vision = call(vb).await?.is_some();
+    let tools = call(tb).await?.is_some_and(|v| {
+        if anthropic {
+            v["content"].as_array().is_some_and(|a| a.iter().any(|b| b["type"] == "tool_use"))
+        } else {
+            v["choices"][0]["message"]["tool_calls"].as_array().is_some_and(|a| !a.is_empty())
+        }
+    });
+    Ok((Some(vision), Some(tools)))
+}
+
 fn request(p: &Provider, key: Option<&str>, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder, String> {
     let anthropic = p.kind == "anthropic";
     let url = if anthropic { format!("{}/v1{path}", p.base_url) } else { format!("{}{path}", p.base_url) };
@@ -176,17 +265,18 @@ mod tests {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         tokio::spawn(async move {
-            let (mut s, _) = l.accept().await.unwrap();
-            let mut buf = [0u8; 4096];
-            let _ = s.read(&mut buf).await;
-            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
-            s.write_all(format!("{head}{body}").as_bytes()).await.unwrap();
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut buf = [0u8; 8192];
+                let _ = s.read(&mut buf).await;
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+                let _ = s.write_all(format!("{head}{body}").as_bytes()).await;
+            }
         });
         port
     }
 
     fn provider(kind: &str, port: u16) -> Provider {
-        Provider { id: 1, name: "t".into(), kind: kind.into(), base_url: format!("http://127.0.0.1:{port}"), model: "m".into(), headers: "{}".into(), enabled: true, timeout_s: 30, cloud_consent: true, has_key: false }
+        Provider { id: 1, name: "t".into(), kind: kind.into(), base_url: format!("http://127.0.0.1:{port}"), model: "m".into(), headers: "{}".into(), enabled: true, timeout_s: 30, cloud_consent: true, has_key: false, price_in: 0.0, price_out: 0.0, budget: 0.0, req_template: String::new(), resp_path: String::new(), vision: None, tools: None, spent: 0.0, tokens: 0 }
     }
 
     fn opts() -> Opts {
@@ -208,5 +298,22 @@ mod tests {
         let b = Backend::Cloud(provider("anthropic", port), None);
         let (out, e) = b.stream(&[], &opts(), &stop, |_| {}).await;
         assert_eq!((out.as_str(), e), ("Hi", None));
+    }
+
+    #[tokio::test]
+    async fn custom_rest_and_probe() {
+        std::env::set_var("NO_PROXY", "127.0.0.1");
+        let stop = AtomicBool::new(false);
+        let port = serve(r#"{"out":[{"text":"готово"}]}"#).await;
+        let mut p = provider("custom", port);
+        p.req_template = r#"{"q":"{{prompt}}"}"#.into();
+        p.resp_path = "out.0.text".into();
+        let (out, e) = Backend::Cloud(p, None).stream(&[json!({"role":"user","content":"hi"})], &opts(), &stop, |_| {}).await;
+        assert_eq!((out.as_str(), e), ("готово", None));
+
+        let port = serve(r#"{"choices":[{"message":{"tool_calls":[{"id":"1"}]}}]}"#).await;
+        assert_eq!(probe(&provider("openai", port), None).await.unwrap(), (Some(true), Some(true)));
+        let port = serve(r#"{"choices":[{"message":{"content":"OK"}}]}"#).await;
+        assert_eq!(probe(&provider("openai", port), None).await.unwrap(), (Some(true), Some(false)));
     }
 }

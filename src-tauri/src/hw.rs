@@ -128,6 +128,43 @@ mod tests {
         assert_eq!(classify(0.0, false, 6.0), "E");
         assert_eq!(classify(0.0, false, 3.0), "F");
     }
+
+    #[test]
+    fn hardware_change_is_detected_once() {
+        let dir = std::env::temp_dir().join(format!("nexus-hw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = crate::db::open(&dir.join("t.db")).unwrap();
+        assert!(!super::changed(&c, "a"), "first run is not a change");
+        assert!(!super::changed(&c, "a"));
+        assert!(super::changed(&c, "b"));
+        assert!(!super::changed(&c, "b"));
+        assert_eq!(super::profile("C"), "GPU-LOW");
+    }
+}
+
+/// Named hardware profile for the UI.
+pub fn profile(class: &str) -> &'static str {
+    match class {
+        "A" => "GPU-HIGH",
+        "B" => "GPU-MID",
+        "C" => "GPU-LOW",
+        "D" => "CPU-STRONG",
+        "E" => "CPU-LIGHT",
+        _ => "MINIMAL",
+    }
+}
+
+/// Stable description of the machine; a change means the recommendation should be recomputed.
+pub fn fingerprint(h: &Hardware) -> String {
+    let g = h.gpu.as_ref().map_or("none".to_string(), |g| format!("{}:{}", g.name, g.vram_mb.unwrap_or(0) / 512));
+    format!("{}|{}|{}|{}", h.cpu, h.cores, (h.ram_gb * 2.0).round() / 2.0, g)
+}
+
+/// Stores the fingerprint; true when it differs from a previously stored one.
+pub fn changed(c: &rusqlite::Connection, fp: &str) -> bool {
+    let old = crate::db::get(c, "hw_fp");
+    let _ = crate::db::set(c, "hw_fp", fp);
+    old.is_some_and(|o| o != fp)
 }
 
 pub fn total_ram_gb() -> f64 {

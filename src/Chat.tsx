@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import UpdateButton from "./UpdateButton";
 import Providers, { Provider } from "./Providers";
 import Models from "./Models";
+import Markdown from "./Markdown";
+import Settings from "./Settings";
 
 type ChatItem = { id: number; title: string; provider_id: number | null; effort: number; length: string; auto_model: boolean };
 const EFFORT = ["1 · Быстро", "2 · Лёгкий", "3 · Обычный", "4 · С планом", "5 · Глубокий (план + проверка)"];
@@ -24,18 +26,30 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const [showModels, setShowModels] = useState(false);
   const [opt, setOpt] = useState({ auto: false, effort: 3, length: "standard" });
   const [note, setNote] = useState("");
+  const [query, setQuery] = useState("");
+  const [info, setInfo] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<number | null>(null);
+  const [showSet, setShowSet] = useState(false);
   const activeRef = useRef<number | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
   activeRef.current = active;
 
   const loadProviders = useCallback(() => invoke<Provider[]>("provider_list").then(setProviders), []);
-  const loadChats = useCallback(() => invoke<ChatItem[]>("chat_list").then(setChats), []);
+  const loadChats = useCallback(() => invoke<ChatItem[]>("chat_search", { q: query }).then(setChats), [query]);
+  const loadDefaults = useCallback(async () => {
+    const [e, l] = await Promise.all([invoke<string>("setting_get", { key: "default_effort" }), invoke<string>("setting_get", { key: "default_length" })]);
+    setOpt((o) => ({ ...o, effort: Number(e) || 3, length: l || "standard" }));
+  }, []);
   const loadMsgs = useCallback((id: number) => invoke<Msg[]>("chat_messages", { id }).then(setMsgs), []);
 
   useEffect(() => {
     void loadChats();
     void loadProviders();
-    invoke("start_model").then(() => setModel("ready")).catch((e) => {
+    void loadDefaults();
+    invoke("start_model").then(() => {
+      setModel("ready");
+      void invoke<string | null>("hw_notice_take").then((n) => n && setInfo(n));
+    }).catch((e) => {
       setModel("error");
       setError(String(e));
     });
@@ -49,7 +63,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
       void un.then((f) => f());
       void st.then((f) => f());
     };
-  }, [loadChats, loadProviders]);
+  }, [loadChats, loadProviders, loadDefaults]);
 
   useEffect(() => {
     setStream(null);
@@ -90,6 +104,23 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     await save(id, { ...o, auto: false });
   };
 
+  const exportChat = async () => {
+    if (active === null) return;
+    try {
+      const r = await invoke<{ path: string; text: string }>("chat_export", { id: active });
+      await navigator.clipboard?.writeText(r.text).catch(() => undefined);
+      setInfo(`Чат сохранён в файл ${r.path} и скопирован в буфер обмена`);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const rename = async (id: number, title: string) => {
+    setRenaming(null);
+    await invoke("chat_rename", { id, title });
+    await loadChats();
+  };
+
   const send = async () => {
     const text = input.trim();
     if (!text || stream !== null || (!cloud && model !== "ready")) return;
@@ -127,19 +158,29 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     <div className="app">
       <aside>
         <button className="primary" onClick={() => setActive(null)}>+ Новый чат</button>
+        <input className="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск по чатам" aria-label="Поиск по чатам" />
         <div className="list">
           {chats.map((c) => (
             <div key={c.id} className={"item" + (c.id === active ? " on" : "")} onClick={() => setActive(c.id)}>
-              <span>{c.title}</span>
+              {renaming === c.id ? (
+                <input
+                  autoFocus
+                  defaultValue={c.title}
+                  onClick={(e) => e.stopPropagation()}
+                  onBlur={(e) => void rename(c.id, e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") e.currentTarget.blur();
+                    if (e.key === "Escape") setRenaming(null);
+                  }}
+                />
+              ) : (
+                <span title="Двойной щелчок — переименовать" onDoubleClick={() => setRenaming(c.id)}>{c.title}</span>
+              )}
               <button aria-label="Удалить чат" onClick={(e) => { e.stopPropagation(); void remove(c.id); }}>×</button>
             </div>
           ))}
         </div>
-        <select value={theme} onChange={(e) => setTheme(e.target.value)} aria-label="Тема">
-          <option value="system">Тема: системная</option>
-          <option value="light">Тема: светлая</option>
-          <option value="dark">Тема: тёмная</option>
-        </select>
+        <button onClick={() => setShowSet(true)}>Настройки</button>
         <button onClick={() => setShowModels(true)}>Модели</button>
         <button onClick={() => setShowProv(true)}>Провайдеры API</button>
         <UpdateButton />
@@ -159,6 +200,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           <select value={o.length} onChange={(e) => void save(current, { ...o, length: e.target.value })} aria-label="Длина ответа">
             {LENGTH.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
           </select>
+          {active !== null && <button onClick={() => void exportChat()}>Экспорт</button>}
           <span>
             {cloud
               ? `Обработка: облако, ${new URL(provider!.base_url).host}`
@@ -168,12 +210,15 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         <div className="msgs">
           {msgs.length === 0 && stream === null && <div className="hello">Чем могу помочь?</div>}
           {msgs.map((m, i) => (
-            <div key={i} className={"msg " + m.role}>{m.content}</div>
+            <div key={i} className={"msg " + m.role + (m.role === "assistant" ? " md" : "")}>
+              {m.role === "assistant" ? <Markdown text={m.content} /> : m.content}
+            </div>
           ))}
-          {stream !== null && <div className="msg assistant">{stream || note || "…"}</div>}
-          {stream && note && <div className="note">{note}</div>}
+          {stream !== null && <div className="msg assistant md">{stream ? <Markdown text={stream} /> : note || "…"}</div>}
+          {stream && note && <div className="msg-note">{note}</div>}
           <div ref={bottom} />
         </div>
+        {info && <div className="note" onClick={() => setInfo(null)}>{info}</div>}
         {error && <div className="err">{error}</div>}
         <div className="composer">
           <textarea
@@ -194,6 +239,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           )}
         </div>
       </section>
+      {showSet && <Settings theme={theme} setTheme={setTheme} onClose={() => { setShowSet(false); void loadDefaults(); }} />}
       {showModels && <Models onClose={() => setShowModels(false)} />}
       {showProv && <Providers onClose={() => { setShowProv(false); void loadProviders(); }} />}
     </div>
