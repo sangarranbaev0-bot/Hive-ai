@@ -115,7 +115,7 @@ export default function Providers({ onClose }: { onClose: () => void }) {
           <>
             <div className="card">
               <b>Быстрое подключение</b>
-              <small>Вставьте ключ: OpenAI, Anthropic, OpenRouter, Gemini, Groq, DeepSeek, xAI, Mistral или Cerebras. Провайдер, модель и запасные модели подберутся сами. Вставляя ключ, вы разрешаете отправлять ваши чаты этому провайдеру.</small>
+              <small>Вставьте ключ любого из популярных провайдеров (OpenAI, Anthropic, OpenRouter, Gemini, Groq, DeepSeek, xAI, Mistral и др.). Провайдер, модель и запасные модели подберутся сами. Вставляя ключ, вы разрешаете отправлять ваши чаты этому провайдеру.</small>
               {off && (
                 <div className="row">
                   <span>Внешние API сейчас отключены (галочка выше).</span>

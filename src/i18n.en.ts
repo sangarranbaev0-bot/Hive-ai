@@ -79,7 +79,7 @@ export const EN: Record<string, string> = {
  "Плагины": "Plugins",
  "Провайдеры API": "API providers",
  "Быстрое подключение": "Quick connect",
- "Вставьте ключ: OpenAI, Anthropic, OpenRouter, Gemini, Groq, DeepSeek, xAI, Mistral или Cerebras. Провайдер, модель и запасные модели подберутся сами. Вставляя ключ, вы разрешаете отправлять ваши чаты этому провайдеру.": "Paste a key: OpenAI, Anthropic, OpenRouter, Gemini, Groq, DeepSeek, xAI, Mistral or Cerebras. The provider, model and backup models are chosen automatically. By pasting a key you allow your chats to be sent to that provider.",
+ "Вставьте ключ любого из популярных провайдеров (OpenAI, Anthropic, OpenRouter, Gemini, Groq, DeepSeek, xAI, Mistral и др.). Провайдер, модель и запасные модели подберутся сами. Вставляя ключ, вы разрешаете отправлять ваши чаты этому провайдеру.": "Paste a key from any popular provider (OpenAI, Anthropic, OpenRouter, Gemini, Groq, DeepSeek, xAI, Mistral and others). The provider, model and backup models are chosen automatically. By pasting a key you allow your chats to be sent to that provider.",
  "вставьте API-ключ": "paste an API key",
  "Подключить": "Connect",
  "Внешние API сейчас отключены (галочка выше).": "External APIs are turned off (checkbox above).",

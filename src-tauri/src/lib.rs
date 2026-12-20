@@ -522,7 +522,7 @@ async fn provider_quick_add(db: State<'_, Db>, api_key: String) -> Res<QuickAdd>
     }
     let candidates = providers::detect(&key);
     if candidates.is_empty() {
-        return Err("Не узнаю этот ключ. Добавьте провайдера вручную: «+ Добавить провайдера».".into());
+        return Err("Ключ пустой или в нём есть пробелы".into());
     }
     let mut errors = vec![];
     for preset in candidates {
@@ -550,7 +550,9 @@ async fn provider_quick_add(db: State<'_, Db>, api_key: String) -> Res<QuickAdd>
         }
         return Ok(QuickAdd { id, name: preset.name.into(), model: main, fallbacks: picked[1..].to_vec() });
     }
-    Err(errors.join("\n"))
+    // one line is enough: the first guess is the most likely, the rest repeat "401"
+    let n = errors.len();
+    Err(format!("Ключ не подошёл ни к одному из {n} известных провайдеров. Проверьте, что ключ скопирован целиком. Первая ошибка: {}", errors.first().cloned().unwrap_or_default()))
 }
 
 #[tauri::command]
