@@ -28,3 +28,5 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     </Boundary>
   </React.StrictMode>,
 );
+
+try { document.body.style.zoom = localStorage.getItem("ui_zoom") ?? "1"; } catch { /* storage unavailable */ }

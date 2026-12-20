@@ -43,7 +43,7 @@ export default function Projects({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="modal" onClick={onClose}>
-      <div className="dialog wide" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" className="dialog wide" onClick={(e) => e.stopPropagation()}>
         <div className="row"><b>Проекты</b><button onClick={onClose}>Закрыть</button></div>
         <small>Проект объединяет чаты, папку с файлами, заметки (память проекта) и задачи. Модель видит только заметки и задачи открытого проекта, контексты разных проектов не смешиваются.</small>
         {err && <div className="err">{err}</div>}

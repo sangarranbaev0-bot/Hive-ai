@@ -136,7 +136,7 @@ export function AgentPanel({ onChanged }: { onChanged?: () => void }) {
 export default function Agent({ onClose }: { onClose: () => void }) {
   return (
     <div className="modal">
-      <div className="dialog code" style={{ gridTemplateRows: "auto 1fr" }}>
+      <div role="dialog" aria-modal="true" className="dialog code" style={{ gridTemplateRows: "auto 1fr" }}>
         <div className="row"><b>Автономный агент</b><button onClick={onClose}>Закрыть (агент продолжит работу)</button></div>
         <AgentPanel />
       </div>

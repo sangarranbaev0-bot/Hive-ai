@@ -120,7 +120,7 @@ export default function Mcp({ onClose, onInsert }: { onClose: () => void; onInse
 
   return (
     <div className="modal" onClick={onClose}>
-      <div className="dialog" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" className="dialog" onClick={(e) => e.stopPropagation()}>
         <div className="row"><b>MCP-серверы (инструменты)</b><button onClick={onClose}>Закрыть</button></div>
         <label className="opt">
           <input type="checkbox" checked={inChat} onChange={(e) => { setInChat(e.target.checked); void invoke("setting_set", { key: "mcp_in_chat", value: e.target.checked ? "1" : "0" }); }} />

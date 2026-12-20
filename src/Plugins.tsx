@@ -60,7 +60,7 @@ export default function Plugins({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="modal" onClick={onClose}>
-      <div className="dialog" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" className="dialog" onClick={(e) => e.stopPropagation()}>
         <div className="row"><b>Плагины</b><button onClick={onClose}>Закрыть</button></div>
         <small>
           Навык Claude (SKILL.md), описание API (OpenAPI), старый манифест плагина ChatGPT или конфигурация GPT с полем instructions.

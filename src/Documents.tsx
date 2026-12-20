@@ -96,7 +96,7 @@ export function DocsPanel({ inline }: { inline?: boolean }) {
 export default function Documents({ onClose }: { onClose: () => void }) {
   return (
     <div className="modal" onClick={onClose}>
-      <div className="dialog wide" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" className="dialog wide" onClick={(e) => e.stopPropagation()}>
         <div className="row"><b>Документы</b><button onClick={onClose}>Закрыть</button></div>
         <DocsPanel />
       </div>

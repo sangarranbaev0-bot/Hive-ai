@@ -22,7 +22,7 @@ export default function Memory({ onClose, onCleared }: { onClose: () => void; on
 
   return (
     <div className="modal" onClick={onClose}>
-      <div className="dialog" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" className="dialog" onClick={(e) => e.stopPropagation()}>
         <div className="row"><b>Память</b><button onClick={onClose}>Закрыть</button></div>
         <small>Здесь только то, что вы записали сами: ничего не сохраняется автоматически. Когда память включена, записи добавляются к каждому вашему запросу к модели, в том числе к облачной. Не записывайте пароли и другие секреты.</small>
         <label className="check"><input type="checkbox" checked={on} onChange={(e) => void act(() => invoke("memory_enable", { on: e.target.checked }))} /> Память включена</label>

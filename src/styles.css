@@ -282,3 +282,15 @@ header > select:first-child:hover { background: var(--bubble); }
 .toprow .primary { background: transparent; color: var(--fg); border: 0; display: flex; align-items: center; gap: 10px; font-weight: 400; text-align: left; padding: 8px 10px; border-radius: 10px; font-size: 14px; }
 .toprow .primary:hover { background: var(--line); }
 header .sbtoggle { margin-right: 4px; }
+
+/* ---- 0.31 ---- */
+.typing { display: inline-flex; gap: 4px; padding: 6px 0; }
+.typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); animation: blink 1.2s infinite ease-in-out; }
+.typing i:nth-child(2) { animation-delay: .2s; } .typing i:nth-child(3) { animation-delay: .4s; }
+@keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .typing i { animation: none; opacity: .6; } }
+.speed { color: var(--muted); font-size: 12px; align-self: center; }
+.suggest { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; max-width: 768px; margin: 14px auto 0; }
+.suggest button { border: 1px solid var(--line); background: transparent; border-radius: 999px; padding: 8px 14px; font-size: 13px; color: var(--muted); }
+.suggest button:hover { background: var(--bubble); color: var(--fg); }
+.msg-actions .speed { opacity: 1; }

@@ -158,7 +158,7 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
 
   return (
     <div className="modal" onClick={onClose}>
-      <div className="dialog settings" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" className="dialog settings" onClick={(e) => e.stopPropagation()}>
         <nav className="tabs">
           <b>Настройки</b>
           {TABS.map(([k, t]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{t}</button>)}
@@ -174,6 +174,11 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
               <option value="system">системная</option>
               <option value="light">светлая</option>
               <option value="dark">тёмная</option>
+            </select>
+          </label>
+          <label>Масштаб интерфейса
+            <select defaultValue={localStorage.getItem("ui_zoom") ?? "1"} onChange={(e) => { localStorage.setItem("ui_zoom", e.target.value); document.body.style.zoom = e.target.value; }}>
+              <option value="0.9">90%</option><option value="1">100%</option><option value="1.1">110%</option><option value="1.25">125%</option><option value="1.5">150%</option>
             </select>
           </label>
           <label>Усилие ИИ для новых чатов

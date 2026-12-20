@@ -45,7 +45,7 @@ export default function Models({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="modal" onClick={onClose}>
-      <div className="dialog" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" className="dialog" onClick={(e) => e.stopPropagation()}>
         <h2>Модели</h2>
         {list.map((m) => {
           const have = st?.installed.includes(m.id);

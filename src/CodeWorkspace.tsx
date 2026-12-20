@@ -164,7 +164,7 @@ export default function CodeWorkspace({ dark, onClose, inline }: { dark: boolean
         )}
     </>
   );
-  return inline ? <div className="dialog code inline">{body}</div> : <div className="modal"><div className="dialog code">{body}</div></div>;
+  return inline ? <div role="dialog" aria-modal="true" className="dialog code inline">{body}</div> : <div className="modal"><div role="dialog" aria-modal="true" className="dialog code">{body}</div></div>;
 }
 
 export function Term() {

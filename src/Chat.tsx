@@ -89,6 +89,8 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const [pendingPersona, setPendingPersona] = useState<number | null>(null);
   const [archived, setArchived] = useState(false);
   const [upd, setUpd] = useState(false);
+  const [speed, setSpeed] = useState<string | null>(null);
+  const tk = useRef({ t0: 0, n: 0 });
   const nowSec = Math.floor(Date.now() / 1000);
   const [hideSide, setHideSide] = useState(() => { try { return localStorage.getItem("hide_side") === "1"; } catch { return false; } });
   const toggleSide = () => setHideSide((v) => { try { localStorage.setItem("hide_side", v ? "0" : "1"); } catch { /* storage unavailable */ } return !v; });
@@ -139,6 +141,8 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
       setError(String(e));
     });
     const un = listen<{ chat_id: number; token: string }>("chat-token", (e) => {
+      if (tk.current.n === 0) tk.current.t0 = performance.now();
+      tk.current.n += 1;
       if (e.payload.chat_id === activeRef.current) setStream((s) => (s ?? "") + e.payload.token);
     });
     const st = listen<{ chat_id: number; text: string }>("chat-status", (e) => {
@@ -236,6 +240,8 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     setMsgs((m) => [...m, { id: -1, role: "user", content: text, model: null }]);
     setStream("");
     setNote("");
+    setSpeed(null);
+    tk.current = { t0: 0, n: 0 };
     try {
       const image = again === undefined ? img : null;
       if (again === undefined) setImg(null);
@@ -243,6 +249,8 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     } catch (e) {
       setError(String(e));
     }
+    const secs = (performance.now() - tk.current.t0) / 1000;
+    if (tk.current.n >= 8 && secs > 0.5) setSpeed(`≈ ${(tk.current.n / secs).toFixed(1)} ток/с`);
     setStream(null);
     setNote("");
     await loadMsgs(id);
@@ -443,7 +451,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
             </div>
           </details>
         </header>
-        <div className="msgs">
+        <div className="msgs" aria-live="polite">
           {msgs.length === 0 && stream === null && <div className="hello">Чем могу помочь?</div>}
           {msgs.map((m, i) => (
             <div key={i} className={"msg " + m.role + (m.role === "assistant" ? " md" : "") + (i === msgs.length - 1 ? " last" : "")}>
@@ -453,6 +461,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
                   {m.role === "user" && <button onClick={() => void edit(m)}>Изменить</button>}
                   {m.role === "assistant" && i === msgs.length - 1 && <button onClick={() => void regenerate(i)}>Повторить</button>}
                   <button onClick={() => void navigator.clipboard?.writeText(m.content)}>Копировать</button>
+                  {m.role === "assistant" && i === msgs.length - 1 && speed && <small className="speed" title="Приблизительно: считается по числу частей ответа">{speed}</small>}
                   {m.role === "assistant" && canSpeak() && (speaking === i
                     ? <button onClick={() => { stopSpeaking(); setSpeaking(null); }}>Стоп</button>
                     : <button onClick={() => { setSpeaking(i); if (!speak(m.content, () => setSpeaking(null))) setSpeaking(null); }}>Озвучить</button>)}
@@ -460,7 +469,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
               )}
             </div>
           ))}
-          {stream !== null && <div className="msg assistant md">{stream ? <Markdown text={stream} /> : note || "…"}</div>}
+          {stream !== null && <div className="msg assistant md">{stream ? <Markdown text={stream} /> : note || <span className="typing" aria-label="Модель думает"><i /><i /><i /></span>}</div>}
           {stream && note && <div className="msg-note">{note}</div>}
           <div ref={bottom} />
         </div>
@@ -513,6 +522,13 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
               )}
             </div>
           </div>
+          {msgs.length === 0 && stream === null && (
+            <div className="suggest">
+              {["Объясни простыми словами, как работает…", "Помоги написать письмо…", "Найди ошибку в этом коде:", "Составь план на неделю"].map((s) => (
+                <button key={s} onClick={() => { setDraft(s + " "); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(); }}>{s}</button>
+              ))}
+            </div>
+          )}
         </div>
       </section>
       {split !== "none" && (
@@ -539,7 +555,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
       {showMcp && <Mcp onClose={() => setShowMcp(false)} onInsert={(t) => setInput((i) => (i ? i + "\n\n" : "") + t)} />}
       {ask && (
         <div className="modal">
-          <div className="dialog">
+          <div role="dialog" aria-modal="true" className="dialog">
             <b>Разрешить вызов инструмента?</b>
             <div>Сервер: {ask.server}</div>
             <div>Инструмент: {ask.tool}</div>

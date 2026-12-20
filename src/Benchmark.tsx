@@ -55,7 +55,7 @@ export default function Benchmark({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="modal" onClick={busy ? undefined : onClose}>
-      <div className="dialog wide" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" className="dialog wide" onClick={(e) => e.stopPropagation()}>
         <div className="row"><b>Model Benchmark</b><button disabled={busy} onClick={onClose}>Закрыть</button></div>
         <small>
           16 фиксированных заданий с автоматической проверкой: знания, логика, математика, чтение кода, инструкции, документ, длинный контекст.
