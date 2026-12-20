@@ -331,7 +331,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         </div>
         <div className="foot">
           <details className="acct">
-            <summary>NEXUS AI{upd && <i className="dot" />}</summary>
+            <summary>Hive-ai{upd && <i className="dot" />}</summary>
             <div className="menu">
               <button onClick={() => setShowDocs(true)}>Документы</button>
               <button onClick={() => setShowMem(true)}>Память</button>

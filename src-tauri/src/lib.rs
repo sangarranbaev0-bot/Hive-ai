@@ -1862,7 +1862,7 @@ pub fn run() {
             provider_save, provider_clear_key, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())
-        .expect("error while building NEXUS AI")
+        .expect("error while building Hive-ai")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 app.state::<runtime::Server>().stop();

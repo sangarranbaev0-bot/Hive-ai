@@ -72,7 +72,7 @@ function Onboarding({ onDone }: { onDone: () => void }) {
   const pct = prog && prog.total ? Math.round((prog.done / prog.total) * 100) : 0;
   return (
     <main className="onboard">
-      <h1>NEXUS AI</h1>
+      <h1>Hive-ai</h1>
       <h2>Первая настройка</h2>
       <UpdateButton />
       <section className="card">

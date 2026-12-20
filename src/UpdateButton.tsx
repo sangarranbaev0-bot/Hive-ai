@@ -44,5 +44,5 @@ export default function UpdateButton({ onUpdate }: { onUpdate?: (has: boolean) =
     setBusy(false);
   };
 
-  return <button className={upd ? "upd" : ""} disabled={busy} onClick={run} title="Обновление приложения NEXUS AI">{text}</button>;
+  return <button className={upd ? "upd" : ""} disabled={busy} onClick={run} title="Обновление приложения Hive-ai">{text}</button>;
 }

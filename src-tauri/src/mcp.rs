@@ -472,7 +472,7 @@ pub async fn login(s: &Server, open: impl Fn(&str)) -> Result<Tokens, String> {
     let redirect = format!("http://127.0.0.1:{}/callback", listener.local_addr().map_err(|e| e.to_string())?.port());
     let reg: Value = client
         .post(&reg_ep)
-        .json(&json!({ "client_name": "NEXUS AI", "redirect_uris": [redirect], "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"], "token_endpoint_auth_method": "none" }))
+        .json(&json!({ "client_name": "Hive-ai", "redirect_uris": [redirect], "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"], "token_endpoint_auth_method": "none" }))
         .send()
         .await
         .map_err(|e| e.to_string())?
@@ -503,7 +503,7 @@ pub async fn login(s: &Server, open: impl Fn(&str)) -> Result<Tokens, String> {
             let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
             let q: HashMap<String, String> = reqwest::Url::parse(&format!("http://x{path}")).map(|u| u.query_pairs().into_owned().collect()).unwrap_or_default();
             let ok = path.starts_with("/callback") && q.get("state") == Some(&state) && q.contains_key("code");
-            let page = if ok { "Вход выполнен. Эту вкладку можно закрыть и вернуться в NEXUS AI." } else { "Вход не выполнен." };
+            let page = if ok { "Вход выполнен. Эту вкладку можно закрыть и вернуться в Hive-ai." } else { "Вход не выполнен." };
             let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\nconnection: close\r\n\r\n<meta charset=utf-8><body style='font-family:sans-serif'>{page}").as_bytes()).await;
             if ok {
                 return Ok::<String, String>(q["code"].clone());

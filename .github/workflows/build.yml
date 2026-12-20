@@ -28,13 +28,13 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           tagName: v__VERSION__
-          releaseName: NEXUS AI v__VERSION__
+          releaseName: Hive-ai v__VERSION__
           releaseDraft: false
           uploadUpdaterJson: true
       - name: Rename installer
         shell: bash
-        run: cp src-tauri/target/release/bundle/nsis/*-setup.exe NEXUS_AI_Setup.exe
+        run: cp src-tauri/target/release/bundle/nsis/*-setup.exe Hive-ai_Setup.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: NEXUS_AI_Setup
-          path: NEXUS_AI_Setup.exe
+          name: Hive-ai_Setup
+          path: Hive-ai_Setup.exe

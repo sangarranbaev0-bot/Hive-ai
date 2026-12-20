@@ -61,7 +61,7 @@ pub fn context(c: &Connection) -> String {
 }
 
 pub fn export_md(c: &Connection) -> rusqlite::Result<String> {
-    let mut s = String::from("# Память NEXUS AI\n\n");
+    let mut s = String::from("# Память Hive-ai\n\n");
     for e in list(c)?.into_iter().rev() {
         let kind = KINDS.iter().find(|k| k.0 == e.kind).map_or("Другое", |k| k.1);
         s.push_str(&format!("- **{kind}:** {}\n", e.text));
