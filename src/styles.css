@@ -216,3 +216,22 @@ select.ghost:hover { background: var(--line); color: var(--fg); }
 .main.empty header { position: absolute; top: 0; left: 0; right: 0; }
 .main.empty .msgs { flex: 0 0 auto; overflow: visible; padding-bottom: 8px; }
 .main.empty .ctx { display: none; }
+
+/* ---- 1:1: ничего лишнего на главном экране ---- */
+.foot { border-top: 0; }
+.acct { position: relative; }
+.acct summary { list-style: none; cursor: pointer; padding: 10px; border-radius: 10px; font-size: 14px; font-weight: 500; display: flex; align-items: center; gap: 8px; }
+.acct summary:hover { background: var(--line); }
+.acct summary::-webkit-details-marker, .more summary::-webkit-details-marker { display: none; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.acct .menu { position: absolute; bottom: 48px; left: 0; right: 0; max-height: 70vh; overflow: auto; }
+.menu { background: var(--bg); border: 1px solid var(--line); border-radius: 14px; padding: 6px; box-shadow: 0 8px 28px rgba(0,0,0,.2); display: grid; gap: 1px; z-index: 6; }
+.menu button { text-align: left; border: 0; background: transparent; border-radius: 9px; padding: 9px 12px; font-size: 14px; width: 100%; }
+.menu button:hover { background: var(--line); }
+.menu button.upd { color: var(--accent); font-weight: 500; }
+.more { position: relative; }
+.more summary { list-style: none; cursor: pointer; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px; font-size: 20px; color: var(--muted); }
+.more summary:hover { background: var(--line); }
+.more .menu { position: absolute; top: 40px; right: 0; min-width: 260px; padding: 10px; gap: 8px; }
+.more .menu select { width: 100%; font-size: 14px; }
+.more .status { font-size: 12px; color: var(--muted); }

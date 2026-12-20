@@ -62,6 +62,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const [personas, setPersonas] = useState<Plugin[]>([]);
   const [pendingPersona, setPendingPersona] = useState<number | null>(null);
   const [archived, setArchived] = useState(false);
+  const [upd, setUpd] = useState(false);
   const [ctx, setCtx] = useState<[number, number, number] | null>(null);
   const [ask, setAsk] = useState<{ id: number; server: string; tool: string; args: unknown } | null>(null);
   const activeRef = useRef<number | null>(null);
@@ -290,20 +291,8 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
             {projects.map((p) => <option key={p.id} value={p.id}>Проект: {p.name}</option>)}
             <option value="__manage">Управление проектами…</option>
           </select>
-          <button onClick={() => setShowDocs(true)}><span className="ico">▤</span> Документы</button>
-          <button onClick={() => setShowMem(true)}><span className="ico">◎</span> Память</button>
-          <button onClick={() => setShowAgent(true)}><span className="ico">⚡</span> Автономный агент</button>
-          <button onClick={() => setShowCode(true)}><span className="ico">⌨</span> Программирование</button>
-          <details className="tools">
-            <summary>Ещё</summary>
-            <button onClick={() => setShowModels(true)}>Модели</button>
-            <button onClick={() => setShowBench(true)}>Бенчмарк моделей</button>
-            <button onClick={() => setShowMcp(true)}>Инструменты MCP</button>
-            <button onClick={() => setShowPl(true)}>Плагины</button>
-            <button onClick={() => setShowProv(true)}>Провайдеры API</button>
-          </details>
         </nav>
-        <div className="listhead"><span>{archived ? "Архив" : "Чаты"}</span><button onClick={() => setArchived(!archived)}>{archived ? "← Обычные" : "Архив"}</button></div>
+        <div className="listhead"><span>{archived ? "Архив" : "Чаты"}</span></div>
         <div className="list">
           {chats.map((c) => (
             <div key={c.id} className={"item" + (c.id === active ? " on" : "")} onClick={() => setActive(c.id)}>
@@ -328,8 +317,23 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           ))}
         </div>
         <div className="foot">
-          <button onClick={() => setShowSet(true)}><span className="ico">⚙</span> Настройки</button>
-          <UpdateButton />
+          <details className="acct">
+            <summary>NEXUS AI{upd && <i className="dot" />}</summary>
+            <div className="menu">
+              <button onClick={() => setShowDocs(true)}>Документы</button>
+              <button onClick={() => setShowMem(true)}>Память</button>
+              <button onClick={() => setShowAgent(true)}>Автономный агент</button>
+              <button onClick={() => setShowCode(true)}>Программирование</button>
+              <button onClick={() => setShowModels(true)}>Модели</button>
+              <button onClick={() => setShowBench(true)}>Бенчмарк моделей</button>
+              <button onClick={() => setShowMcp(true)}>Инструменты MCP</button>
+              <button onClick={() => setShowPl(true)}>Плагины</button>
+              <button onClick={() => setShowProv(true)}>Провайдеры API</button>
+              <button onClick={() => setArchived(!archived)}>{archived ? "Обычные чаты" : "Архив"}</button>
+              <button onClick={() => setShowSet(true)}>Настройки</button>
+              <UpdateButton onUpdate={setUpd} />
+            </div>
+          </details>
         </div>
       </aside>
       <div className="work">
@@ -342,12 +346,35 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
               <option key={p.id} value={p.id}>{p.name} · {p.model} (облако)</option>
             ))}
           </select>
+          <span className="grow" />
+          <details className="more">
+            <summary aria-label="Параметры чата" title="Параметры чата">⋯</summary>
+            <div className="menu">
           <span className="status">
             {cloud
               ? `Обработка: облако, ${new URL(provider!.base_url).host}`
               : model === "loading" ? "Запуск модели…" : model === "ready" ? "Модель запущена · обработка локально" : "Модель не запущена"}
           </span>
-          <span className="grow" />
+          <select value={o.effort} onChange={(e) => void save(current, { ...o, effort: Number(e.target.value) })} aria-label="Усилие ИИ" title="AI Effort: чем выше, тем больше шагов и времени">
+            {EFFORT.map((t, i) => <option key={i} value={i + 1}>{t}</option>)}
+          </select>
+          <select value={o.length} onChange={(e) => void save(current, { ...o, length: e.target.value })} aria-label="Длина ответа">
+            {LENGTH.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+          </select>
+          {personas.length > 0 && (
+            <select
+              aria-label="Роль GPT"
+              value={(active !== null ? chat?.persona : pendingPersona) ?? ""}
+              onChange={(e) => {
+                const v = e.target.value === "" ? null : Number(e.target.value);
+                if (active !== null) void invoke("chat_set_persona", { chatId: active, persona: v }).then(loadChats);
+                else setPendingPersona(v);
+              }}
+            >
+              <option value="">Без роли</option>
+              {personas.map((p) => <option key={p.id} value={p.id}>Роль: {p.name}</option>)}
+            </select>
+          )}
           <select value={split} onChange={(e) => setSplit(e.target.value as typeof split)} aria-label="Разделить экран" title="Разделить экран: чат рядом с кодом, терминалом, агентом или сайтом">
             <option value="none">Только чат</option>
             <option value="code">Чат + код</option>
@@ -356,7 +383,9 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
             <option value="preview">Чат + предпросмотр сайта</option>
             <option value="docs">Чат + документы</option>
           </select>
-          {active !== null && <button onClick={() => void exportChat()}>Экспорт</button>}
+              {active !== null && <button onClick={() => void exportChat()}>Экспорт</button>}
+            </div>
+          </details>
         </header>
         <div className="msgs">
           {msgs.length === 0 && stream === null && <div className="hello">Чем могу помочь?</div>}
@@ -416,26 +445,6 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
                   <label>📎 Текстовый файл<input type="file" hidden onChange={(e) => { void attach(e.target.files?.[0]); e.target.value = ""; (e.target.closest("details") as HTMLDetailsElement).open = false; }} /></label>
                 </div>
               </details>
-          <select className="ghost" value={o.effort} onChange={(e) => void save(current, { ...o, effort: Number(e.target.value) })} aria-label="Усилие ИИ" title="AI Effort: чем выше, тем больше шагов и времени">
-            {EFFORT.map((t, i) => <option key={i} value={i + 1}>{t}</option>)}
-          </select>
-          <select className="ghost" value={o.length} onChange={(e) => void save(current, { ...o, length: e.target.value })} aria-label="Длина ответа">
-            {LENGTH.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
-          </select>
-          {personas.length > 0 && (
-            <select className="ghost"
-              aria-label="Роль GPT"
-              value={(active !== null ? chat?.persona : pendingPersona) ?? ""}
-              onChange={(e) => {
-                const v = e.target.value === "" ? null : Number(e.target.value);
-                if (active !== null) void invoke("chat_set_persona", { chatId: active, persona: v }).then(loadChats);
-                else setPendingPersona(v);
-              }}
-            >
-              <option value="">Без роли</option>
-              {personas.map((p) => <option key={p.id} value={p.id}>Роль: {p.name}</option>)}
-            </select>
-          )}
               <span className="grow" />
               <button className="attach" title={rec ? "Остановить запись" : "Продиктовать сообщение"} aria-label="Микрофон" onClick={() => void mic()}>{rec ? "⏹" : "🎤"}</button>
               {stream !== null ? (

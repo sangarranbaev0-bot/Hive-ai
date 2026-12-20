@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { check, Update } from "@tauri-apps/plugin-updater";
 
-export default function UpdateButton() {
+export default function UpdateButton({ onUpdate }: { onUpdate?: (has: boolean) => void }) {
   const [text, setText] = useState("Проверить обновления");
   const [upd, setUpd] = useState<Update | null>(null);
   const [busy, setBusy] = useState(false);
@@ -11,7 +11,8 @@ export default function UpdateButton() {
     check().then((u) => {
       if (u) {
         setUpd(u);
-        setText(`Установить версию ${u.version}`);
+        onUpdate?.(true);
+        setText(`Обновить до ${u.version}`);
       }
     }).catch(() => {});
   }, []);
@@ -23,7 +24,8 @@ export default function UpdateButton() {
         setText("Проверяю…");
         const u = await check();
         setUpd(u);
-        setText(u ? `Установить версию ${u.version}` : "Установлена последняя версия");
+        onUpdate?.(!!u);
+        setText(u ? `Обновить до ${u.version}` : "Установлена последняя версия");
       } else {
         let total = 0, done = 0;
         await upd.downloadAndInstall((e) => {
@@ -42,5 +44,5 @@ export default function UpdateButton() {
     setBusy(false);
   };
 
-  return <button className={upd ? "primary" : ""} disabled={busy} onClick={run} title="Обновление приложения NEXUS AI">{text}</button>;
+  return <button className={upd ? "upd" : ""} disabled={busy} onClick={run} title="Обновление приложения NEXUS AI">{text}</button>;
 }
