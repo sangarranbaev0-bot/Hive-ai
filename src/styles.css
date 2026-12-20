@@ -83,7 +83,8 @@ table.bench th,table.bench td{border-bottom:1px solid var(--line);padding:4px 6p
 .bar i{display:block;height:100%;background:var(--accent,#4fb3bd);border-radius:3px}
 .up{color:#3a9d6a}.down{color:#d05a5a}
 .recs{margin:4px 0;padding-left:18px}
-.check{display:block}
+.check{display:flex;align-items:center;gap:8px}
+.check input{flex:none}
 
 .dialog.code{width:min(1300px,98vw);height:92vh;max-height:92vh;grid-template-rows:auto auto 1fr}
 .cw{display:grid;grid-template-columns:220px 1fr;grid-template-rows:1fr 260px;gap:8px;min-height:0}

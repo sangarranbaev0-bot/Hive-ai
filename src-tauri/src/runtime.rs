@@ -252,12 +252,15 @@ impl Server {
         if threads > 0 {
             args.extend(["-t".into(), threads.to_string()]);
         }
+        // The server's own messages go to a file, so a crash can be explained (it is overwritten at every start).
+        let log_path = exe.parent().unwrap().join("llama-server.log");
+        let log = std::fs::File::create(&log_path).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
         let child = quiet(
             Command::new(exe)
                 .current_dir(exe.parent().unwrap())
                 .args(&args)
                 .stdout(Stdio::null())
-                .stderr(Stdio::null()),
+                .stderr(log),
         )
         .spawn()
         .map_err(err)?;
@@ -271,7 +274,8 @@ impl Server {
             };
             if let Some(st) = exited {
                 self.stop();
-                return Err(format!("llama-server завершился ({st})"));
+                let tail = std::fs::read(&log_path).map(|b| String::from_utf8_lossy(&b[b.len().saturating_sub(600)..]).trim().to_string()).unwrap_or_default();
+                return Err(format!("llama-server завершился ({st}). Последние строки журнала: {tail}"));
             }
             let ok = local().get(&health).timeout(Duration::from_secs(2)).send().await;
             if ok.is_ok_and(|r| r.status().is_success()) {

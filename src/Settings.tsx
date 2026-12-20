@@ -204,7 +204,7 @@ export default function Settings({ theme, setTheme, onClose }: { theme: string; 
                 <input type="range" min="0.6" max="1.6" step="0.1" defaultValue={voiceCfg.rate()} onChange={(e) => voiceCfg.set("voice_rate", e.target.value)} />
               </label>
               <button onClick={() => speak("Проверка голоса. Hello, this is a voice test.")}>Проверить голос</button>
-              <small>Используются голоса Windows на этом ПК, звук никуда не отправляется. Других голосов можно добавить в настройках Windows. Распознавание речи (микрофон) пока не реализовано.</small>
+              <small>Используются голоса Windows на этом ПК, звук никуда не отправляется. Других голосов можно добавить в настройках Windows.</small>
             </>
           )}
           <Updates />
