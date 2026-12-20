@@ -294,3 +294,5 @@ header .sbtoggle { margin-right: 4px; }
 .suggest button { border: 1px solid var(--line); background: transparent; border-radius: 999px; padding: 8px 14px; font-size: 13px; color: var(--muted); }
 .suggest button:hover { background: var(--bubble); color: var(--fg); }
 .msg-actions .speed { opacity: 1; }
+.menu .menuitem { display: block; border-radius: 9px; padding: 9px 12px; font-size: 14px; cursor: pointer; }
+.menu .menuitem:hover { background: var(--line); }

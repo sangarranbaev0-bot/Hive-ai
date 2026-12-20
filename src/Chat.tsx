@@ -281,6 +281,16 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     if (!f) return;
     if (f.type.startsWith("image/")) pickImage(f); else void attach(f);
   };
+  const importChats = async (f?: File) => {
+    if (!f) return;
+    try {
+      const n = await invoke<number>("chats_import", { json: await f.text() });
+      setInfo(`Импортировано чатов: ${n}`);
+      void loadChats();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
   const pickImage = (f?: File) => {
     if (!f) return;
     if (!f.type.startsWith("image/") || f.size > 5_000_000) return setError("Нужна картинка до 5 МБ");
@@ -393,6 +403,9 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
               <button onClick={() => setShowPl(true)}>Плагины</button>
               <button onClick={() => setShowProv(true)}>Провайдеры API</button>
               <button onClick={() => setArchived(!archived)}>{archived ? "Обычные чаты" : "Архив"}</button>
+              <label className="menuitem" title="Файл conversations.json из архива экспорта ChatGPT или Claude (архив сначала распакуйте)">Импорт чатов
+                <input type="file" accept=".json,application/json" hidden onChange={(e) => { void importChats(e.target.files?.[0]); e.target.value = ""; }} />
+              </label>
               <button onClick={() => setShowSet(true)}>Настройки</button>
               <UpdateButton onUpdate={setUpd} />
             </div>

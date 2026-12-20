@@ -156,6 +156,85 @@ pub fn auto_title(c: &Connection, chat: i64, text: &str) -> R<()> {
     c.execute("UPDATE chats SET title = ?1 WHERE id = ?2 AND title = 'Новый чат'", params![title, chat]).map(|_| ())
 }
 
+/// Chats from a ChatGPT (`mapping`) or Claude (`chat_messages`) export file (conversations.json).
+/// Returns how many chats were added. Only user and assistant text is taken; the original dates are kept.
+pub fn import(c: &Connection, json: &str) -> Result<usize, String> {
+    use serde_json::Value;
+    let v: Value = serde_json::from_str(json).map_err(|_| "Это не файл экспорта: ожидается conversations.json из ChatGPT или Claude".to_string())?;
+    let items = v.as_array().ok_or("Это не файл экспорта: ожидается список чатов")?;
+    let (effort, length, project) = (
+        crate::db::get(c, "default_effort").and_then(|v| v.parse::<i64>().ok()).unwrap_or(3).clamp(1, 5),
+        crate::db::get(c, "default_length").unwrap_or_else(|| "standard".into()),
+        active_project(c),
+    );
+    let tx = c.unchecked_transaction().map_err(|e| e.to_string())?;
+    let mut added = 0;
+    for it in items {
+        let msgs = if it.get("mapping").is_some() { chatgpt_messages(it) } else { claude_messages(it) };
+        if msgs.is_empty() {
+            continue;
+        }
+        let title: String = it.get("title").or_else(|| it.get("name")).and_then(Value::as_str).unwrap_or("").trim().chars().take(80).collect();
+        let title = if title.is_empty() { short_title(&msgs[0].1) } else { title };
+        let created = it.get("create_time").and_then(Value::as_f64).map(|t| t as i64)
+            .or_else(|| it.get("created_at").and_then(Value::as_str).and_then(iso_secs))
+            .unwrap_or_else(crate::code::now);
+        tx.execute("INSERT INTO chats(title, effort, length, project_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5)", params![title, effort, length, project, created]).map_err(|e| e.to_string())?;
+        let id = tx.last_insert_rowid();
+        for (role, text) in msgs {
+            add(&tx, id, role, &text, None).map_err(|e| e.to_string())?;
+        }
+        added += 1;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(added)
+}
+
+fn chatgpt_messages(chat: &serde_json::Value) -> Vec<(&'static str, String)> {
+    // The visible dialog is the path from `current_node` up to the root through `parent`.
+    let map = &chat["mapping"];
+    let mut path = Vec::new();
+    let mut at = chat["current_node"].as_str().map(String::from);
+    while let Some(id) = at {
+        if path.len() > 100_000 { break; }
+        let node = &map[&id];
+        path.push(node);
+        at = node["parent"].as_str().map(String::from);
+    }
+    path.iter().rev().filter_map(|n| {
+        let m = &n["message"];
+        let role = match m["author"]["role"].as_str()? { "user" => "user", "assistant" => "assistant", _ => return None };
+        let text: String = m["content"]["parts"].as_array()?.iter().filter_map(|p| p.as_str()).collect::<Vec<_>>().join("\n");
+        (!text.trim().is_empty()).then_some((role, text))
+    }).collect()
+}
+
+fn claude_messages(chat: &serde_json::Value) -> Vec<(&'static str, String)> {
+    chat["chat_messages"].as_array().map(|a| a.iter().filter_map(|m| {
+        let role = match m["sender"].as_str()? { "human" => "user", "assistant" => "assistant", _ => return None };
+        let text = m["text"].as_str().filter(|t| !t.trim().is_empty()).map(String::from).unwrap_or_else(|| {
+            m["content"].as_array().map(|p| p.iter().filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default()
+        });
+        (!text.trim().is_empty()).then_some((role, text))
+    }).collect()).unwrap_or_default()
+}
+
+/// "2024-05-01T12:30:00.123Z" → unix seconds (UTC); None if it does not look like that.
+fn iso_secs(s: &str) -> Option<i64> {
+    let (d, t) = s.split_once('T')?;
+    let mut dp = d.split('-').filter_map(|x| x.parse::<i64>().ok());
+    let (y, m, day) = (dp.next()?, dp.next()?, dp.next()?);
+    let mut tp = t.trim_end_matches('Z').split(|ch| ch == ':' || ch == '.' || ch == '+').filter_map(|x| x.parse::<i64>().ok());
+    let (h, mi, sec) = (tp.next()?, tp.next()?, tp.next().unwrap_or(0));
+    // days from civil (Howard Hinnant)
+    let (y2, m2) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * m2 + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((era * 146097 + doe - 719468) * 86400 + h * 3600 + mi * 60 + sec)
+}
+
 pub fn est_tokens(s: &str) -> i64 {
     crate::providers::est_tokens(s) + 4
 }
@@ -250,6 +329,32 @@ mod tests {
         assert!(out.last().unwrap().1.contains("номер 29"));
         let (small, _, none) = window(&c, id, 100_000).unwrap();
         assert!(none == 0 && small.len() == 30 && !small[0].1.contains("Краткая справка"));
+    }
+
+    #[test]
+    fn import_chatgpt_and_claude_exports() {
+        let dir = std::env::temp_dir().join(format!("nexus-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = crate::db::open(&dir.join("t.db")).unwrap();
+        let gpt = r#"[{"title":"Про кошек","create_time":1700000000.5,"current_node":"c","mapping":{
+          "a":{"parent":null,"message":{"author":{"role":"system"},"content":{"parts":["sys"]}}},
+          "b":{"parent":"a","message":{"author":{"role":"user"},"content":{"parts":["Привет"]}}},
+          "x":{"parent":"b","message":{"author":{"role":"assistant"},"content":{"parts":["старая ветка"]}}},
+          "c":{"parent":"b","message":{"author":{"role":"assistant"},"content":{"parts":["Здравствуйте"]}}}}}]"#;
+        assert_eq!(import(&c, gpt).unwrap(), 1);
+        let claude = r#"[{"name":"","created_at":"2024-05-01T12:30:00.000Z","chat_messages":[
+          {"sender":"human","text":"Вопрос про Rust"},{"sender":"assistant","text":"","content":[{"type":"text","text":"Ответ"}]}]}]"#;
+        assert_eq!(import(&c, claude).unwrap(), 1);
+        let all = list(&c, false).unwrap();
+        assert_eq!(all.len(), 2);
+        let g = all.iter().find(|x| x.title == "Про кошек").unwrap();
+        assert_eq!(g.created, 1700000000);
+        let m = messages(&c, g.id).unwrap();
+        assert_eq!(m.iter().map(|x| x.content.as_str()).collect::<Vec<_>>(), ["Привет", "Здравствуйте"]);
+        let cl = all.iter().find(|x| x.title == "Вопрос про Rust").unwrap();
+        assert_eq!(cl.created, 1714566600);
+        assert_eq!(messages(&c, cl.id).unwrap().len(), 2);
+        assert!(import(&c, "не json").is_err() && import(&c, "{}").is_err());
     }
 
     #[test]
