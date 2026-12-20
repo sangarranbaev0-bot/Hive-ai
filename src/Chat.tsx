@@ -187,7 +187,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
   const send = async (again?: string) => {
     const text = (again ?? input).trim();
     if (!text || stream !== null || (!cloud && model !== "ready")) return;
-    if (again === undefined) setInput("");
+    if (again === undefined) { setInput(""); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.style.removeProperty("height"); }
     setError(null);
     let id = active;
     if (id === null) {
@@ -313,16 +313,19 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
             </div>
           ))}
         </div>
-        <button onClick={() => setShowSet(true)}>Настройки</button>
-        <button onClick={() => setShowModels(true)}>Модели</button>
-        <button onClick={() => setShowDocs(true)}>Документы</button>
-        <button onClick={() => setShowMem(true)}>Память</button>
-        <button onClick={() => setShowAgent(true)}>Автономный агент</button>
-        <button onClick={() => setShowCode(true)}>Программирование</button>
-        <button onClick={() => setShowBench(true)}>Бенчмарк моделей</button>
-        <button onClick={() => setShowMcp(true)}>Инструменты MCP</button>
-        <button onClick={() => setShowPl(true)}>Плагины</button>
-        <button onClick={() => setShowProv(true)}>Провайдеры API</button>
+        <details className="tools">
+          <summary>Инструменты</summary>
+          <button onClick={() => setShowModels(true)}>Модели</button>
+          <button onClick={() => setShowDocs(true)}>Документы</button>
+          <button onClick={() => setShowMem(true)}>Память</button>
+          <button onClick={() => setShowAgent(true)}>Автономный агент</button>
+          <button onClick={() => setShowCode(true)}>Программирование</button>
+          <button onClick={() => setShowBench(true)}>Бенчмарк моделей</button>
+          <button onClick={() => setShowMcp(true)}>Инструменты MCP</button>
+          <button onClick={() => setShowPl(true)}>Плагины</button>
+          <button onClick={() => setShowProv(true)}>Провайдеры API</button>
+        </details>
+        <button className="navbtn" onClick={() => setShowSet(true)}>Настройки</button>
         <UpdateButton />
       </aside>
       <div className="work">
@@ -399,28 +402,39 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
           </div>
         )}
         <div className="composer">
-          <label className="attach" title="Приложить изображение (только для облачных моделей с поддержкой изображений)">🖼<input type="file" accept="image/*" hidden onChange={(e) => { pickImage(e.target.files?.[0]); e.target.value = ""; }} /></label>
-          <button className="attach" title={rec ? "Остановить запись" : "Продиктовать сообщение"} onClick={() => void mic()}>{rec ? "⏹" : "🎤"}</button>
-          <label className="attach" title="Вставить текстовый файл в сообщение">📎<input type="file" hidden onChange={(e) => { void attach(e.target.files?.[0]); e.target.value = ""; }} /></label>
-          {img && <span className="note" onClick={() => setImg(null)} title="Убрать"><img src={img} alt="" style={{ height: 40, verticalAlign: "middle" }} /> ×</span>}
-          {recMsg && <small className="note">{recMsg}</small>}
-          <textarea
-            value={input}
-            placeholder="Напишите сообщение (Enter — отправить, Shift+Enter — новая строка)"
-            onChange={(e) => setInput(e.target.value)}
-            onPaste={(e) => { const f = [...e.clipboardData.files].find((x) => x.type.startsWith("image/")); if (f) { e.preventDefault(); pickImage(f); } }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                void send();
-              }
-            }}
-          />
-          {stream !== null ? (
-            <button onClick={() => invoke("chat_stop")}>Стоп</button>
-          ) : (
-            <button className="primary" disabled={(!cloud && model !== "ready") || !input.trim()} onClick={() => void send()}>Отправить</button>
-          )}
+          <div className="box">
+            {(img || recMsg) && (
+              <div className="chips">
+                {img && <span className="chip" onClick={() => setImg(null)} title="Убрать"><img src={img} alt="" /> ×</span>}
+                {recMsg && <small>{recMsg}</small>}
+              </div>
+            )}
+            <textarea
+              value={input}
+              rows={1}
+              placeholder="Напишите сообщение"
+              aria-label="Сообщение"
+              onChange={(e) => { setInput(e.target.value); e.target.style.height = "auto"; e.target.style.height = Math.min(e.target.scrollHeight, 200) + "px"; }}
+              onPaste={(e) => { const f = [...e.clipboardData.files].find((x) => x.type.startsWith("image/")); if (f) { e.preventDefault(); pickImage(f); } }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+            />
+            <div className="tools-row">
+              <label className="attach" title="Приложить изображение (только для облачных моделей с поддержкой изображений)" aria-label="Приложить изображение">🖼<input type="file" accept="image/*" hidden onChange={(e) => { pickImage(e.target.files?.[0]); e.target.value = ""; }} /></label>
+              <label className="attach" title="Вставить текстовый файл в сообщение" aria-label="Вставить текстовый файл">📎<input type="file" hidden onChange={(e) => { void attach(e.target.files?.[0]); e.target.value = ""; }} /></label>
+              <button className="attach" title={rec ? "Остановить запись" : "Продиктовать сообщение"} aria-label="Микрофон" onClick={() => void mic()}>{rec ? "⏹" : "🎤"}</button>
+              <span className="grow" />
+              {stream !== null ? (
+                <button className="send" aria-label="Остановить ответ" title="Остановить" onClick={() => invoke("chat_stop")}>■</button>
+              ) : (
+                <button className="send" aria-label="Отправить" title="Отправить (Enter)" disabled={(!cloud && model !== "ready") || !input.trim()} onClick={() => void send()}>↑</button>
+              )}
+            </div>
+          </div>
         </div>
       </section>
       {split !== "none" && (
