@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import UpdateButton from "./UpdateButton";
@@ -15,7 +15,10 @@ import Documents, { DocsPanel } from "./Documents";
 import Memory from "./Memory";
 import { canSpeak, speak, startRecording, stopSpeaking } from "./voice";
 import Preview from "./Preview";
-import CodeWorkspace, { Diff, Term } from "./CodeWorkspace";
+// The code editor (CodeMirror) is large, so it loads only when first opened.
+const CodeWorkspace = lazy(() => import("./CodeWorkspace"));
+const Term = lazy(() => import("./CodeWorkspace").then((m) => ({ default: m.Term })));
+const Diff = lazy(() => import("./CodeWorkspace").then((m) => ({ default: m.Diff })));
 
 type ChatItem = { id: number; title: string; provider_id: number | null; effort: number; length: string; auto_model: boolean; persona: number | null; favorite: boolean };
 const EFFORT = ["1 · Быстро", "2 · Лёгкий", "3 · Обычный", "4 · С планом", "5 · Глубокий (план + проверка)"];
@@ -424,8 +427,8 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
         <>
           <div className="divider" onPointerDown={drag} role="separator" aria-orientation="vertical" title="Потяните, чтобы изменить размер" />
           <div className="pane" style={{ width: paneW }}>
-            {split === "code" && <CodeWorkspace inline dark={document.documentElement.dataset.theme === "dark"} />}
-            {split === "terminal" && <Term />}
+            {split === "code" && <Suspense fallback={null}><CodeWorkspace inline dark={document.documentElement.dataset.theme === "dark"} /></Suspense>}
+            {split === "terminal" && <Suspense fallback={null}><Term /></Suspense>}
             {split === "agent" && <AgentPanel />}
             {split === "preview" && <Preview />}
             {split === "docs" && <DocsPanel inline />}
@@ -438,7 +441,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
       {showDocs && <Documents onClose={() => setShowDocs(false)} />}
       {showMem && <Memory onClose={() => setShowMem(false)} onCleared={() => { setActive(null); void loadChats(); }} />}
       {showAgent && <Agent onClose={() => setShowAgent(false)} />}
-      {showCode && <CodeWorkspace dark={document.documentElement.dataset.theme === "dark" || (document.documentElement.dataset.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches)} onClose={() => setShowCode(false)} />}
+      {showCode && <Suspense fallback={null}><CodeWorkspace dark={document.documentElement.dataset.theme === "dark" || (document.documentElement.dataset.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches)} onClose={() => setShowCode(false)} /></Suspense>}
       {showBench && <Benchmark onClose={() => setShowBench(false)} />}
       {showPl && <Plugins onClose={() => { setShowPl(false); void loadPersonas(); }} />}
       {showMcp && <Mcp onClose={() => setShowMcp(false)} onInsert={(t) => setInput((i) => (i ? i + "\n\n" : "") + t)} />}
@@ -451,7 +454,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
             {typeof (ask.args as { diff?: unknown }).diff === "string" ? (
               <>
                 <div>Файл: {(ask.args as { path: string }).path}</div>
-                <Diff text={(ask.args as { diff: string }).diff} />
+                <Suspense fallback={null}><Diff text={(ask.args as { diff: string }).diff} /></Suspense>
               </>
             ) : <pre className="args">{JSON.stringify(ask.args, null, 2)}</pre>}
             <div className="row">

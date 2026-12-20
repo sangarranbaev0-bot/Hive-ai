@@ -600,7 +600,11 @@ fn mcp_prereq(command: String) -> bool {
     mcp::command_exists(&command)
 }
 
+/// Only http(s) links: the address may come from a remote server (OAuth), and FileProtocolHandler would also launch local files.
 fn open_url(u: &str) {
+    if !(u.starts_with("https://") || u.starts_with("http://")) || u.chars().any(|c| c.is_control() || c == ' ') {
+        return;
+    }
     #[cfg(windows)]
     let mut c = std::process::Command::new("rundll32");
     #[cfg(windows)]
