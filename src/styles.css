@@ -166,3 +166,53 @@ header select:hover { background: var(--panel); }
 .dialog { border-radius: 18px; border: 1px solid var(--line); box-shadow: 0 12px 40px rgba(0,0,0,.25); }
 .modal { backdrop-filter: blur(2px); }
 .card, .note { border-radius: 12px; }
+
+/* ---- Расположение как в Claude и ChatGPT ---- */
+aside > button.primary { border: 0; font-weight: 500; }
+.ico { display: inline-block; width: 20px; text-align: center; color: var(--muted); }
+.searchbox { display: flex; align-items: center; border-radius: 10px; padding: 0 6px; }
+.searchbox:hover { background: var(--line); }
+.searchbox .search { border: 0; background: transparent; margin: 0; padding: 8px 4px; width: 100%; outline: none; }
+.nav { display: grid; gap: 1px; }
+.nav > select { background: transparent; border: 0; padding: 8px 10px; font-size: 14px; color: var(--fg); border-radius: 10px; width: 100%; }
+.nav > select:hover { background: var(--line); }
+.nav button, .tools button { text-align: left; border: 0; background: transparent; border-radius: 10px; padding: 8px 10px; font-size: 14px; width: 100%; }
+.nav button:hover { background: var(--line); }
+.tools { border-top: 0; padding-top: 0; }
+.tools[open] { max-height: none; overflow: visible; }
+.tools button { padding-left: 30px; color: var(--muted); }
+.listhead { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px 2px; font-size: 12px; color: var(--muted); }
+.listhead button { border: 0; background: transparent; padding: 0; font-size: 12px; color: var(--muted); width: auto; }
+.listhead button:hover { background: transparent; color: var(--fg); }
+.foot { border-top: 1px solid var(--line); padding-top: 6px; display: grid; gap: 1px; }
+.foot button { text-align: left; border: 0; background: transparent; border-radius: 10px; padding: 8px 10px; font-size: 14px; width: 100%; }
+.foot > *{font-size:14px}
+.foot button:hover { background: var(--line); }
+
+header { justify-content: flex-start; }
+header > select:first-child { font-size: 16px; font-weight: 600; }
+header .status { font-size: 12px; color: var(--muted); margin-left: 4px; }
+header .grow { flex: 1; min-width: 0; }
+header select, header button { font-size: 13px; }
+header button { border: 0; background: transparent; color: var(--muted); }
+
+.plus { position: relative; }
+.plus summary { list-style: none; cursor: pointer; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; font-size: 22px; color: var(--muted); }
+.plus summary:hover { background: var(--line); }
+.plus summary::-webkit-details-marker { display: none; }
+.plus .menu { position: absolute; bottom: 42px; left: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 14px; padding: 6px; min-width: 210px; box-shadow: 0 8px 28px rgba(0,0,0,.2); display: grid; z-index: 5; }
+.plus .menu label { padding: 9px 12px; border-radius: 9px; cursor: pointer; font-size: 14px; }
+.plus .menu label:hover { background: var(--line); }
+select.ghost { background: transparent; border: 0; border-radius: 16px; padding: 6px 8px; font-size: 13px; color: var(--muted); max-width: 150px; }
+select.ghost:hover { background: var(--line); color: var(--fg); }
+
+.msg.assistant .msg-actions, .msg.user .msg-actions { opacity: 0; }
+.msg.assistant.last .msg-actions { opacity: 1; }
+.msg:hover .msg-actions { opacity: 1; }
+
+/* пустой чат: приветствие и поле ввода по центру, как в ChatGPT */
+.main { position: relative; }
+.main.empty { justify-content: center; }
+.main.empty header { position: absolute; top: 0; left: 0; right: 0; }
+.main.empty .msgs { flex: 0 0 auto; overflow: visible; padding-bottom: 8px; }
+.main.empty .ctx { display: none; }
