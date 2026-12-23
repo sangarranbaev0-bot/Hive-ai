@@ -263,7 +263,7 @@ async fn custom_call(p: &Provider, key: Option<&str>, history: &[Value], o: &Opt
     }
 }
 
-const PNG_1X1: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const PNG_RED: &str = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAb0lEQVR4nO3PAQkAAAyEwO9feoshgnABdLep8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3IPanc8OLDQitxAAAAAElFTkSuQmCC";
 
 /// Sends two tiny test requests: does the model accept images, does it call a tool. Costs a few tokens.
 /// An HTTP 400/422 means "not supported"; auth and network errors are returned as errors.
@@ -290,22 +290,26 @@ pub async fn probe(p: &Provider, key: Option<String>) -> Result<(Option<bool>, O
     };
     let (vb, tb) = if anthropic {
         (
-            json!({ "model": p.model, "max_tokens": 10, "messages": [{ "role": "user", "content": [
-                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": PNG_1X1 } },
-                { "type": "text", "text": "Reply OK" }] }] }),
+            json!({ "model": p.model, "max_tokens": 20, "messages": [{ "role": "user", "content": [
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": PNG_RED } },
+                { "type": "text", "text": "What color is this image? Answer with one word." }] }] }),
             json!({ "model": p.model, "max_tokens": 100, "messages": [{ "role": "user", "content": "Call the ping function." }],
                 "tools": [{ "name": "ping", "description": "ping", "input_schema": { "type": "object", "properties": {} } }] }),
         )
     } else {
         (
-            json!({ "model": p.model, "max_tokens": 10, "messages": [{ "role": "user", "content": [
-                { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{PNG_1X1}") } },
-                { "type": "text", "text": "Reply OK" }] }] }),
+            json!({ "model": p.model, "max_tokens": 20, "messages": [{ "role": "user", "content": [
+                { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{PNG_RED}") } },
+                { "type": "text", "text": "What color is this image? Answer with one word." }] }] }),
             json!({ "model": p.model, "max_tokens": 100, "messages": [{ "role": "user", "content": "Call the ping function." }],
                 "tools": [{ "type": "function", "function": { "name": "ping", "description": "ping", "parameters": { "type": "object", "properties": {} } } }] }),
         )
     };
-    let vision = call(vb).await?.is_some();
+    // a model that only accepts the picture without looking at it must not pass: the colour has to come back
+    let vision = call(vb).await?.is_some_and(|v| {
+        let t = if anthropic { v["content"][0]["text"].as_str() } else { v["choices"][0]["message"]["content"].as_str() }.unwrap_or("").to_lowercase();
+        t.contains("red") || t.contains("красн")
+    });
     let tools = call(tb).await?.is_some_and(|v| {
         if anthropic {
             v["content"].as_array().is_some_and(|a| a.iter().any(|b| b["type"] == "tool_use"))
@@ -457,10 +461,11 @@ mod tests {
         let (out, e) = Backend::Cloud(p, None).stream(&[json!({"role":"user","content":"hi"})], &opts(), &stop, |_| {}).await;
         assert_eq!((out.as_str(), e), ("готово", None));
 
-        let port = serve(r#"{"choices":[{"message":{"tool_calls":[{"id":"1"}]}}]}"#).await;
+        let port = serve(r#"{"choices":[{"message":{"content":"Red","tool_calls":[{"id":"1"}]}}]}"#).await;
         assert_eq!(probe(&provider("openai", port), None).await.unwrap(), (Some(true), Some(true)));
+        // the picture is accepted but not looked at: no colour in the answer
         let port = serve(r#"{"choices":[{"message":{"content":"OK"}}]}"#).await;
-        assert_eq!(probe(&provider("openai", port), None).await.unwrap(), (Some(true), Some(false)));
+        assert_eq!(probe(&provider("openai", port), None).await.unwrap(), (Some(false), Some(false)));
     }
 
     #[test]
