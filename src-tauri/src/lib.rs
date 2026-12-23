@@ -1484,20 +1484,25 @@ async fn agent_own_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: Option<&
         if !mcp.ask(app, "Агент", what, &json!({ "blender": exe.to_string_lossy() })).await {
             return Err("Отклонено пользователем".into());
         }
+        let store = if blender::is_store(&exe) { Some(blender::store().ok_or("Blender из Microsoft Store найден, но Windows не отдала данные пакета")?) } else { None };
         if tool == "blender_start" {
             if blender::server_up(9876) {
                 return Ok("Сервер Blender уже работает (порт 9876). Подключай: connect_app blender".into());
             }
-            let mut cmd = std::process::Command::new(&exe);
-            cmd.args(["--python-expr", &blender::start_script(9876)]);
-            cmd.spawn().map_err(|e| format!("Не удалось запустить Blender: {e}"))?;
-            for _ in 0..40 {
+            if let Some(st) = &store {
+                blender::store_launch(st).map_err(|e| format!("Не удалось запустить Blender: {e}. Сначала вызови blender_setup"))?;
+            } else {
+                let mut cmd = std::process::Command::new(&exe);
+                cmd.args(["--python-expr", &blender::start_script(9876)]);
+                cmd.spawn().map_err(|e| format!("Не удалось запустить Blender: {e}"))?;
+            }
+            for _ in 0..60 {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 if blender::server_up(9876) {
                     return Ok("Blender запущен, сервер отвечает на порту 9876. Теперь connect_app blender (если ещё не подключён) и работай через его инструменты".into());
                 }
             }
-            return Err("Blender запущен, но сервер не ответил за 40 секунд: аддон, возможно, не включён. Вызови blender_setup или нажми в Blender N → BlenderMCP → Connect".into());
+            return Err("Blender запущен, но сервер не ответил за 60 секунд: аддон, возможно, не включён. Вызови blender_setup или нажми в Blender N → BlenderMCP → Connect".into());
         }
         let dir = data_dir(app)?.join("blender");
         std::fs::create_dir_all(&dir).map_err(err)?;
@@ -1507,6 +1512,11 @@ async fn agent_own_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: Option<&
             return Err("Скачанный файл не похож на аддон Blender".into());
         }
         std::fs::write(&addon, code).map_err(err)?;
+        if let Some(st) = &store {
+            let code = std::fs::read_to_string(&addon).map_err(err)?;
+            blender::store_install(st, &code).map_err(|e| format!("Не удалось записать аддон: {e}"))?;
+            return Ok("Аддон blender-mcp записан в Blender из Microsoft Store (включится при запуске). Дальше: blender_start, потом connect_app blender".into());
+        }
         let mut cmd = tokio::process::Command::new(&exe);
         cmd.args(["-b", "--python-expr", &blender::install_script(&addon)]).kill_on_drop(true);
         #[cfg(windows)]

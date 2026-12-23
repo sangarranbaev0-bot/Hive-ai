@@ -46,6 +46,74 @@ fn store_build() -> Option<PathBuf> {
     None
 }
 
+/// The Microsoft Store build cannot be started from its folder (access denied) and keeps its settings in a private copy of AppData,
+/// so for it the add-on and a start-up script are written there and Blender is opened through its app id.
+pub struct Store {
+    pub pfn: String,
+    pub user_dir: PathBuf,
+}
+
+pub fn is_store(exe: &Path) -> bool {
+    exe.to_string_lossy().to_lowercase().contains("windowsapps\\blenderfoundation")
+        || exe.to_string_lossy().to_lowercase().contains("windowsapps/blenderfoundation")
+}
+
+pub fn store() -> Option<Store> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "$p = Get-AppxPackage -Name 'BlenderFoundation.Blender*' | Select-Object -First 1; $p.PackageFamilyName + '|' + $p.Version"])
+            .creation_flags(0x0800_0000)
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return store_from(&text, &std::env::var("LOCALAPPDATA").ok()?);
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// `text` is "<package family name>|<version>", e.g. "BlenderFoundation.Blender_ppwjx1n5r4v9t|5.3.1.0".
+pub fn store_from(text: &str, local_app_data: &str) -> Option<Store> {
+    let (pfn, ver) = text.split_once('|')?;
+    let mut v = ver.split('.');
+    let short = format!("{}.{}", v.next()?.trim(), v.next()?.trim());
+    if pfn.trim().is_empty() {
+        return None;
+    }
+    let user_dir = PathBuf::from(local_app_data).join("Packages").join(pfn.trim()).join("LocalCache").join("Roaming").join("Blender Foundation").join("Blender").join(short);
+    Some(Store { pfn: pfn.trim().into(), user_dir })
+}
+
+const FLAG: &str = "hive_start.flag";
+
+/// Start-up script: it does nothing unless Hive-ai left the flag file, so Blender opened by hand never opens a port.
+fn startup_script(port: u16) -> String {
+    format!(
+        "import os\n\
+         f = os.path.join(os.path.dirname(__file__), '{FLAG}')\n\
+         if os.path.exists(f):\n\
+         \x20   os.remove(f)\n\
+         {}",
+        start_script(port).lines().map(|l| format!("    {l}\n")).collect::<String>()
+    )
+}
+
+pub fn store_install(st: &Store, addon_code: &str) -> std::io::Result<()> {
+    let addons = st.user_dir.join("scripts").join("addons");
+    let startup = st.user_dir.join("scripts").join("startup");
+    std::fs::create_dir_all(&addons)?;
+    std::fs::create_dir_all(&startup)?;
+    std::fs::write(addons.join(format!("{MODULE}.py")), addon_code)?;
+    std::fs::write(startup.join("hive_blender.py"), startup_script(9876))
+}
+
+pub fn store_launch(st: &Store) -> std::io::Result<()> {
+    std::fs::write(st.user_dir.join("scripts").join("startup").join(FLAG), "1")?;
+    std::process::Command::new("explorer.exe").arg(format!("shell:AppsFolder\\{}!BLENDER", st.pfn)).spawn().map(|_| ())
+}
+
 /// Python that runs inside Blender (`-b`) once: copies the add-on into the user's add-ons and switches it on for good.
 pub fn install_script(addon: &Path) -> String {
     let a = addon.to_string_lossy().replace('\\', "/");
@@ -89,5 +157,9 @@ mod tests {
         assert!(start_script(9876).contains("blendermcp_port = 9876"));
         assert!(find("Z:/no/such/blender.exe").is_none() || find("").is_some());
         assert!(!server_up(1));
+        let st = store_from("BlenderFoundation.Blender_x|5.3.1.0", r"C:\Users\u\AppData\Local").unwrap();
+        assert!(st.user_dir.to_string_lossy().ends_with("Blender") == false && st.user_dir.to_string_lossy().ends_with("5.3"));
+        assert!(startup_script(9876).contains("hive_start.flag") && startup_script(9876).contains("    bpy.app.timers"));
+        assert!(is_store(Path::new(r"C:\Program Files\WindowsApps\BlenderFoundation.Blender_5.3.1.0_x64__x\Blender\blender.exe")));
     }
 }
