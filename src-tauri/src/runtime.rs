@@ -272,6 +272,15 @@ impl Server {
             args.extend(["-t".into(), threads.to_string()]);
         }
         args.extend(extra.iter().map(|s| s.to_string()));
+        // a picture model has its projector next to it (installed by install_model)
+        if extra.is_empty() {
+            if let Some(name) = model.file_name() {
+                let proj = model.with_file_name(format!("mmproj-{}", name.to_string_lossy()));
+                if proj.exists() {
+                    args.extend(["--mmproj".into(), proj.to_string_lossy().into_owned()]);
+                }
+            }
+        }
         // The server's own messages go to a file, so a crash can be explained (it is overwritten at every start).
         let log_path = exe.parent().unwrap().join(if extra.is_empty() { "llama-server.log" } else { "llama-embed.log" });
         let log = std::fs::File::create(&log_path).map(Stdio::from).unwrap_or_else(|_| Stdio::null());

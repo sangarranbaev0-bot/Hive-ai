@@ -115,7 +115,7 @@ fn status(app: AppHandle, db: State<Db>, srv: State<runtime::Server>) -> Res<Sta
 }
 
 fn installed_ids(dir: &std::path::Path) -> Vec<&'static models::Model> {
-    models::CATALOG.iter().filter(|m| dir.join("models").join(m.file).exists()).collect()
+    models::CATALOG.iter().filter(|m| dir.join("models").join(m.file).exists() && (!m.sees() || dir.join("models").join(m.mmproj_name()).exists())).collect()
 }
 
 fn speed_of(db: &Db, id: &str) -> Option<f64> {
@@ -175,6 +175,7 @@ async fn catalog(app: AppHandle, db: State<'_, Db>) -> Res<Vec<Value>> {
             v["est_tps"] = json!(models::estimate_tps(m, &h.class, ngl));
             v["speed"] = json!(speed_of(&db, m.id));
             v["fits"] = json!((m.ram_gb as f64) <= h.ram_gb * 0.95);
+            v["vision"] = json!(m.sees());
             v
         })
         .collect())
@@ -242,6 +243,12 @@ async fn install_model(app: AppHandle, db: State<'_, Db>, id: String) -> Res<()>
         runtime::download(&app, &url, &dest, m.name, sha.as_deref()).await?;
         if let Some(s) = &sha {
             let _ = db::set(&*conn(&db)?, &format!("sha_{id}"), s);
+        }
+    }
+    if m.sees() {
+        let proj = dir.join("models").join(m.mmproj_name());
+        if !proj.exists() {
+            runtime::download(&app, &m.mmproj_url(), &proj, "Модуль зрения", None).await?;
         }
     }
     let c = conn(&db)?;
@@ -318,6 +325,9 @@ async fn delete_model(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime:
     }
     let dir = data_dir(&app)?;
     let _ = tokio::fs::remove_file(dir.join("models").join(m.file)).await;
+    if m.sees() {
+        let _ = tokio::fs::remove_file(dir.join("models").join(m.mmproj_name())).await;
+    }
     let c = conn(&db)?;
     if db::get(&c, "active_model").as_deref() == Some(id.as_str()) {
         let next = installed_ids(&dir).first().map_or("", |m| m.id);
@@ -1794,7 +1804,8 @@ async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::
             }
         };
         // pictures (references, Blender screenshots) need a model that sees: another provider with checked vision takes the step
-        let (backend, cloud_p) = if history.iter().any(|m| m["content"].is_array()) && !cloud_p.as_ref().is_some_and(|p| p.vision != Some(false)) {
+        let local_sees = cloud_p.is_none() && models::find(srv.model_id.lock().map_err(err)?.as_str()).is_some_and(|m| m.sees());
+        let (backend, cloud_p) = if history.iter().any(|m| m["content"].is_array()) && !local_sees && !cloud_p.as_ref().is_some_and(|p| p.vision != Some(false)) {
             let alt = {
                 let c = conn(db)?;
                 providers::list(&c).map_err(err)?.into_iter().find(|p| p.vision == Some(true) && usable(&c, p).is_ok())
@@ -1805,9 +1816,19 @@ async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::
                     (cloud::Backend::Cloud(p.clone(), secrets::get(p.id)), Some(p))
                 }
                 None => {
-                    cloud::trim_images(&mut history, 0);
-                    lg("status", "Модель не видит картинки, а провайдера с проверенной поддержкой изображений нет: шаг без них");
-                    (backend, cloud_p)
+                    let vm = installed_ids(&data_dir(app)?).into_iter().find(|m| m.sees());
+                    match vm {
+                        Some(m) if cloud_p.is_none() => {
+                            lg("status", &format!("Для картинок запускаю локальную модель с поддержкой изображений: {}", m.name));
+                            launch(app, db, srv, m.id).await?;
+                            (cloud::Backend::Local(srv.port.load(SeqCst)), None)
+                        }
+                        _ => {
+                            cloud::trim_images(&mut history, 0);
+                            lg("status", "Модель не видит картинки, а провайдера с проверенной поддержкой изображений нет: шаг без них");
+                            (backend, cloud_p)
+                        }
+                    }
                 }
             }
         } else {
@@ -2107,9 +2128,16 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
         };
         (o, p)
     };
-    if image.is_some() && !cloud_p.as_ref().is_some_and(|p| matches!(p.kind.as_str(), "openai" | "anthropic") && p.vision == Some(true)) {
-        return Err("Изображения понимает только облачная модель с проверенной поддержкой изображений (Настройки → Провайдеры → «Проверить»). Локальные модели пока не умеют.".into());
-    }
+    // a picture goes to a cloud model with checked vision, otherwise to an installed local picture model
+    let cloud_sees = cloud_p.as_ref().is_some_and(|p| matches!(p.kind.as_str(), "openai" | "anthropic") && p.vision == Some(true));
+    let local_vision = if image.is_some() && !cloud_sees {
+        if cloud_p.is_some() {
+            return Err("У выбранного облачного провайдера нет проверенной поддержки изображений (Провайдеры API → «Проверить vision и tools»). Выберите другую модель или установите локальную Qwen2.5-VL.".into());
+        }
+        Some(installed_ids(&data_dir(&app)?).into_iter().find(|m| m.sees()).ok_or("Для картинок нужна модель, которая их видит: установите «Qwen2.5-VL 3B» в разделе «Модели» или выберите облачную модель с проверенным vision.")?)
+    } else {
+        None
+    };
     let (backend, label) = match &cloud_p {
         Some(p) => {
             if opts.provider_id.is_none() {
@@ -2118,7 +2146,12 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
             (cloud::Backend::Cloud(p.clone(), secrets::get(p.id)), format!("{} · {}", p.name, p.model))
         }
         None => {
-            if opts.auto_model {
+            if let Some(vm) = local_vision {
+                if !(srv.alive() && srv.model_id.lock().map_err(err)?.as_str() == vm.id) {
+                    status(&format!("Для картинки запускаю {}, это займёт до минуты…", vm.name));
+                    launch(&app, &db, &srv, vm.id).await?;
+                }
+            } else if opts.auto_model {
                 // Local routing: nothing leaves the PC.
                 let installed = installed_ids(&data_dir(&app)?);
                 let ram = tokio::task::spawn_blocking(hw::total_ram_gb).await.map_err(err)?;
@@ -2153,8 +2186,8 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
     .map(|(role, content)| json!({ "role": role, "content": content }))
     .collect();
     let mut history = history;
-    if let (Some(img), Some(p)) = (&image, &cloud_p) {
-        cloud::with_image(&mut history, img, p.kind == "anthropic")?;
+    if let Some(img) = &image {
+        cloud::with_image(&mut history, img, cloud_p.as_ref().is_some_and(|p| p.kind == "anthropic"))?;
     }
 
     let (len_sys, max_tokens) = match opts.length.as_str() {

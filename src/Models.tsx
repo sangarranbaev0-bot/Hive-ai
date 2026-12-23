@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { Status } from "./App";
 
 type Model = {
-  id: string; name: string; size_gb: number; ram_gb: number; profile: string;
+  id: string; name: string; size_gb: number; ram_gb: number; profile: string; vision?: boolean;
   ngl: number; est_tps: number; speed: number | null; fits: boolean;
 };
 const mode = (m: Model) => (m.ngl >= 99 ? "целиком на видеокарте" : m.ngl > 0 ? `гибрид: ${m.ngl} слоёв на видеокарте` : "на процессоре");
@@ -53,7 +53,7 @@ export default function Models({ onClose }: { onClose: () => void }) {
           return (
             <div className="card" key={m.id}>
               <b>{m.name}</b> {on && "· основная"}
-              <div>Файл {m.size_gb} ГБ, нужно ~{m.ram_gb} ГБ ОЗУ · {m.profile === "code" ? "для кода" : "общая"}</div>
+              <div>Файл {m.size_gb} ГБ, нужно ~{m.ram_gb} ГБ ОЗУ · {m.vision ? "видит картинки" : m.profile === "code" ? "для кода" : "общая"}</div>
               <small>
                 {m.fits ? mode(m) : "может не поместиться в память этого ПК"} ·{" "}
                 {m.speed ? `скорость по замеру ${m.speed} ток/с` : `примерно ${m.est_tps} ток/с (оценка)`}
