@@ -96,7 +96,7 @@ fn startup_script(port: u16) -> String {
          if os.path.exists(f):\n\
          \x20   os.remove(f)\n\
          {}",
-        start_script(port).lines().map(|l| format!("    {l}\n")).collect::<String>()
+        start_script(port, false).lines().map(|l| format!("    {l}\n")).collect::<String>()
     )
 }
 
@@ -128,17 +128,29 @@ pub fn install_script(addon: &Path) -> String {
     )
 }
 
-/// Python for a normal Blender window: switches the add-on on and starts its server a moment after start-up.
-pub fn start_script(port: u16) -> String {
+/// Python for a normal Blender window: switches the add-on on a moment after start-up (the add-on starts its own server on port 9876),
+/// then starts the server by hand if it did not. `keep` makes the add-on stay on in later sessions.
+pub fn start_script(port: u16, keep: bool) -> String {
     format!(
         "import bpy, addon_utils\n\
-         addon_utils.enable('{MODULE}', default_set=True, persistent=True)\n\
-         def go():\n\
-         \x20   s = bpy.context.scene\n\
-         \x20   s.blendermcp_port = {port}\n\
-         \x20   bpy.ops.blendermcp.start_server()\n\
+         def check():\n\
+         \x20   try:\n\
+         \x20       s = bpy.context.scene\n\
+         \x20       if hasattr(s, 'blendermcp_port'):\n\
+         \x20           s.blendermcp_port = {port}\n\
+         \x20       v = getattr(bpy.types, 'blendermcp_server', None)\n\
+         \x20       if not (v and v.running):\n\
+         \x20           bpy.ops.blendermcp.start_server()\n\
+         \x20   except Exception as e:\n\
+         \x20       print('HIVE_BLENDER_ERR', e)\n\
          \x20   return None\n\
-         bpy.app.timers.register(go, first_interval=3.0)\n"
+         def go():\n\
+         \x20   addon_utils.modules_refresh()\n\
+         \x20   addon_utils.enable('{MODULE}', default_set={k}, persistent={k})\n\
+         \x20   bpy.app.timers.register(check, first_interval=4.0)\n\
+         \x20   return None\n\
+         bpy.app.timers.register(go, first_interval=3.0)\n",
+        k = if keep { "True" } else { "False" }
     )
 }
 
@@ -154,7 +166,7 @@ mod tests {
     fn scripts_name_the_addon_and_the_port_and_a_missing_blender_is_not_found() {
         let s = install_script(Path::new(r"C:\Users\u\a\addon.py"));
         assert!(s.contains("C:/Users/u/a/addon.py") && s.contains("blender_mcp_addon") && s.contains("save_userpref"));
-        assert!(start_script(9876).contains("blendermcp_port = 9876"));
+        assert!(start_script(9876, true).contains("blendermcp_port = 9876"));
         assert!(find("Z:/no/such/blender.exe").is_none() || find("").is_some());
         assert!(!server_up(1));
         let st = store_from("BlenderFoundation.Blender_x|5.3.1.0", r"C:\Users\u\AppData\Local").unwrap();

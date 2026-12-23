@@ -1493,7 +1493,7 @@ async fn agent_own_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: Option<&
                 blender::store_launch(st).map_err(|e| format!("Не удалось запустить Blender: {e}. Сначала вызови blender_setup"))?;
             } else {
                 let mut cmd = std::process::Command::new(&exe);
-                cmd.args(["--python-expr", &blender::start_script(9876)]);
+                cmd.args(["--python-expr", &blender::start_script(9876, true)]);
                 cmd.spawn().map_err(|e| format!("Не удалось запустить Blender: {e}"))?;
             }
             for _ in 0..60 {
