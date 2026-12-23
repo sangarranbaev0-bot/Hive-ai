@@ -1,5 +1,6 @@
 mod agent;
 mod benchmark;
+mod blender;
 mod chat;
 mod cloud;
 mod code;
@@ -1372,6 +1373,27 @@ fn game_new(app: AppHandle, db: State<Db>, name: String) -> Res<String> {
     Ok(s)
 }
 
+/// Saves a reference picture (already scaled by the interface) into `refs/` of the project; makes a project folder if none is open.
+#[tauri::command]
+fn agent_add_reference(app: AppHandle, db: State<Db>, name: String, data_url: String) -> Res<String> {
+    use base64::Engine;
+    let (head, data) = data_url.split_once(',').ok_or("Некорректное изображение")?;
+    let ext = if head.contains("png") { "png" } else if head.contains("webp") { "webp" } else { "jpg" };
+    let stem: String = name.chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_')).take(40).collect();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| "Некорректное изображение")?;
+    if bytes.len() > 4_000_000 {
+        return Err("Картинка больше 4 МБ".into());
+    }
+    if code_root(&db).is_err() {
+        game_new(app, db.clone(), "refs".into())?;
+    }
+    let rel = format!("refs/{}.{ext}", if stem.is_empty() { "ref" } else { &stem });
+    let path = code::safe(&code_root(&db)?, &rel)?;
+    std::fs::create_dir_all(path.parent().ok_or("Нет папки")?).map_err(err)?;
+    std::fs::write(&path, bytes).map_err(err)?;
+    Ok(rel)
+}
+
 fn agent_tools(with_files: bool) -> Vec<(String, Value)> {
     let t = |srv: &str, name: &str, d: &str, params: &[&str]| {
         let props: serde_json::Map<String, Value> = params.iter().map(|p| (p.to_string(), json!({}))).collect();
@@ -1384,6 +1406,8 @@ fn agent_tools(with_files: bool) -> Vec<(String, Value)> {
     v.extend([
         t("web", "fetch_url", "Прочитать страницу в интернете (http/https, текст без разметки); так ищи сведения, документацию и примеры", &["url"]),
         t("agent", "connect_app", "Подключить приложение, если для задачи нужен инструмент, которого нет: blender (3D), files (файлы проекта), git (репозиторий проекта), memory (память), time (время). Пользователь подтвердит запуск", &["name"]),
+        t("agent", "blender_setup", "Поставить в Blender аддон blender-mcp (скачает его и включит); нужно один раз, перед connect_app blender. path — путь к blender.exe, только если Blender не нашёлся сам", &["path"]),
+        t("agent", "blender_start", "Запустить окно Blender с включённым сервером для подключения; вернёт, ответил ли сервер", &["path"]),
         t("docs", "search_docs", "Найти в проиндексированных документах пользователя (по словам), возвращает фрагменты с источниками", &["query"]),
         t("pc", "ocr_image", "Распознать текст на картинке (png, jpg, bmp, gif) средствами Windows; путь в разрешённой папке", &["path"]),
         t("pc", "window_list", "Список открытых окон (программа и заголовок)", &[]),
@@ -1410,6 +1434,7 @@ fn agent_tools(with_files: bool) -> Vec<(String, Value)> {
             t("code", "write_file", "Создать или полностью заменить файл (пиши файл целиком)", &["path", "content"]),
             t("code", "search", "Найти текст по всем файлам проекта", &["query"]),
             t("code", "run_command", "Выполнить команду в корне проекта, например тесты", &["command"]),
+            t("code", "look", "Посмотреть картинку из проекта (png, jpg, webp, gif; например refs/car-1.jpg): она придёт тебе вместе с результатом. Так смотри референсы пользователя", &["path"]),
             t("code", "add_library", "Добавить в проект готовую библиотеку без интернета: name=three (3D, файл three.min.js, глобальный THREE)", &["name"]),
         ]);
     }
@@ -1452,6 +1477,47 @@ async fn agent_own_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: Option<&
             mcp::save(&c, &mcp::Server { id: 0, name: name.clone(), transport: "stdio".into(), command: cmd.into(), args: a, env: Default::default(), url: String::new(), enabled: true, approve: "ask".into(), signed_in: false })?;
         }
         return Ok(format!("Приложение {name} подключено, его инструменты появятся на следующем шаге"));
+    }
+    if tool == "blender_setup" || tool == "blender_start" {
+        let exe = blender::find(&s("path")).ok_or("Blender не найден. Укажи путь к blender.exe в параметре path (например C:/Program Files/Blender Foundation/Blender 5.3/blender.exe)")?;
+        let what = if tool == "blender_setup" { "Поставить аддон blender-mcp в Blender (скачает файл с github.com и включит его)" } else { "Запустить Blender с сервером для подключения" };
+        if !mcp.ask(app, "Агент", what, &json!({ "blender": exe.to_string_lossy() })).await {
+            return Err("Отклонено пользователем".into());
+        }
+        if tool == "blender_start" {
+            if blender::server_up(9876) {
+                return Ok("Сервер Blender уже работает (порт 9876). Подключай: connect_app blender".into());
+            }
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.args(["--python-expr", &blender::start_script(9876)]);
+            cmd.spawn().map_err(|e| format!("Не удалось запустить Blender: {e}"))?;
+            for _ in 0..40 {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                if blender::server_up(9876) {
+                    return Ok("Blender запущен, сервер отвечает на порту 9876. Теперь connect_app blender (если ещё не подключён) и работай через его инструменты".into());
+                }
+            }
+            return Err("Blender запущен, но сервер не ответил за 40 секунд: аддон, возможно, не включён. Вызови blender_setup или нажми в Blender N → BlenderMCP → Connect".into());
+        }
+        let dir = data_dir(app)?.join("blender");
+        std::fs::create_dir_all(&dir).map_err(err)?;
+        let addon = dir.join("addon.py");
+        let code = web::fetch_raw(blender::ADDON_URL).await?;
+        if !code.contains("bpy") || code.len() < 2000 {
+            return Err("Скачанный файл не похож на аддон Blender".into());
+        }
+        std::fs::write(&addon, code).map_err(err)?;
+        let mut cmd = tokio::process::Command::new(&exe);
+        cmd.args(["-b", "--python-expr", &blender::install_script(&addon)]).kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        let out = tokio::time::timeout(std::time::Duration::from_secs(120), cmd.output()).await.map_err(|_| "Blender не ответил за 120 секунд".to_string())?.map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+        return if text.contains("HIVE_BLENDER_OK") {
+            Ok("Аддон blender-mcp установлен и включён. Дальше: blender_start, потом connect_app blender".into())
+        } else {
+            Err(format!("Аддон не встал: {}", text.chars().rev().take(600).collect::<String>().chars().rev().collect::<String>()))
+        };
     }
     if tool == "search_docs" {
         if ask(Kind::Read, true) && !mcp.ask(app, "Агент", tool, args).await {
@@ -1510,6 +1576,26 @@ async fn agent_own_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: Option<&
             }
             code::write(&*conn(db)?, root, &path, &content, "агент")?;
             Ok(format!("Файл {path} записан"))
+        }
+        "look" => {
+            if ask(Kind::Read, true) && !mcp.ask(app, "Агент", tool, args).await {
+                return Err("Отклонено пользователем".into());
+            }
+            let p = code::safe(root, &s("path"))?;
+            let mime = match p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+                "png" => "image/png",
+                "jpg" | "jpeg" => "image/jpeg",
+                "webp" => "image/webp",
+                "gif" => "image/gif",
+                _ => return Err("Умею смотреть только png, jpg, webp и gif (видео — кнопкой «Референсы», она режет его на кадры)".into()),
+            };
+            let bytes = std::fs::read(&p).map_err(|e| format!("Не прочитать файл: {e}"))?;
+            if bytes.len() > 4_000_000 {
+                return Err("Картинка больше 4 МБ: уменьши её".into());
+            }
+            use base64::Engine;
+            mcp::push_image(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)));
+            Ok("Картинка передана тебе, смотри её в следующем сообщении".into())
         }
         "add_library" => {
             if s("name") != "three" {
@@ -1646,7 +1732,7 @@ async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::
         let mut list: Vec<(String, Value)> = own.clone();
         list.extend(ext.iter().map(|(n, _, t)| (n.clone(), t.clone())));
         let mut system = format!(
-            "Ты автономный агент и работаешь сам, как опытный помощник-разработчик: пользователь описал цель и больше ничего делать не будет. Порядок: пойми цель, изучи контекст, составь план (set_plan), выполняй шаги нужными инструментами, после каждого важного шага проверяй результат, отмечай выполненное (step_done), при ошибке найди причину и исправь. Не выдумывай содержимое файлов и результаты: сначала читай и проверяй. Не отказывайся из-за нехватки инструмента: если нужного нет, подключи приложение (connect_app), найди сведения в интернете (fetch_url) или сделай задачу кодом. Не задавай вопросов пользователю, если можно разумно решить самому. Если действие можно выполнить подключённым инструментом (MCP, плагин), используй его. За раз один вызов инструмента. Когда цель достигнута или дальше идти нельзя, дай короткий итог без вызова инструментов.\n\n{}",
+            "Ты автономный агент и работаешь сам, как опытный помощник-разработчик: пользователь описал цель и больше ничего делать не будет. Порядок: пойми цель, изучи контекст, составь план (set_plan), выполняй шаги нужными инструментами, после каждого важного шага проверяй результат, отмечай выполненное (step_done), при ошибке найди причину и исправь. Не выдумывай содержимое файлов и результаты: сначала читай и проверяй. Не отказывайся из-за нехватки инструмента: если нужного нет, подключи приложение (connect_app), найди сведения в интернете (fetch_url) или сделай задачу кодом. Не задавай вопросов пользователю, если можно разумно решить самому. Референсы и 3D: если в папке refs проекта лежат картинки (или названы файлы), сначала посмотри их инструментом look по одной и запиши в план 3–5 главных признаков формы и пропорций. Для Blender: нет его инструментов — blender_setup (один раз), blender_start, затем connect_app blender. Модель строй по шагам (основная форма, детали, материалы), после каждого крупного шага возьми снимок вида (get_viewport_screenshot), сравни с референсом и исправь расхождения в пропорциях; в конце скажи, где лежит результат. Если действие можно выполнить подключённым инструментом (MCP, плагин), используй его. За раз один вызов инструмента. Когда цель достигнута или дальше идти нельзя, дай короткий итог без вызова инструментов.\n\n{}",
             mcp::tool_prompt(&list)
         );
         if game {
@@ -1697,6 +1783,26 @@ async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::
                 return Err(e);
             }
         };
+        // pictures (references, Blender screenshots) need a model that sees: another provider with checked vision takes the step
+        let (backend, cloud_p) = if history.iter().any(|m| m["content"].is_array()) && !cloud_p.as_ref().is_some_and(|p| p.vision != Some(false)) {
+            let alt = {
+                let c = conn(db)?;
+                providers::list(&c).map_err(err)?.into_iter().find(|p| p.vision == Some(true) && usable(&c, p).is_ok())
+            };
+            match alt {
+                Some(p) => {
+                    lg("status", &format!("Для картинок взята модель с поддержкой изображений: {} · {}", p.name, p.model));
+                    (cloud::Backend::Cloud(p.clone(), secrets::get(p.id)), Some(p))
+                }
+                None => {
+                    cloud::trim_images(&mut history, 0);
+                    lg("status", "Модель не видит картинки, а провайдера с проверенной поддержкой изображений нет: шаг без них");
+                    (backend, cloud_p)
+                }
+            }
+        } else {
+            (backend, cloud_p)
+        };
         let budget = ctx_size(&*conn(db)?, cloud_p.is_some()) * 6 / 10;
         // the oldest steps drop out when the context is full (the task itself stays)
         while history.len() > 2 && history.iter().map(|m| providers::est_tokens(m["content"].as_str().unwrap_or(""))).sum::<i64>() > budget {
@@ -1707,8 +1813,10 @@ async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::
         let o = cloud::Opts { system: Some(system.clone()), max_tokens: Some(if game { 8000 } else { 3000 }), temperature: temp };
         // the text appears live: a slow local model otherwise leaves the panel empty for minutes
         let live = Mutex::new((String::new(), std::time::Instant::now()));
+        let mut send = history.clone();
+        cloud::convert_images(&mut send, cloud_p.as_ref().is_some_and(|p| p.kind == "anthropic"));
         let (out, fail) = backend
-            .stream(&history, &o, &AGENT.stop, |t| {
+            .stream(&send, &o, &AGENT.stop, |t| {
                 if let Ok(mut g) = live.lock() {
                     g.0.push_str(t);
                     if g.1.elapsed().as_millis() > 400 {
@@ -1779,6 +1887,13 @@ async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::
         }
         history.push(json!({ "role": "assistant", "content": out }));
         history.push(json!({ "role": "user", "content": format!("[Результат {sname}/{tname}]\n{body}") }));
+        let imgs = mcp::take_images();
+        if !imgs.is_empty() {
+            lg("status", &format!("Модели передано изображений: {}", imgs.len()));
+            if cloud::with_images(&mut history, &imgs, false).is_ok() {
+                cloud::trim_images(&mut history, 4);
+            }
+        }
     }
 }
 
@@ -2303,7 +2418,7 @@ pub fn run() {
             db_info, setup_info, status, install_model, start_model, chat_list, chat_create, chat_delete,
             chat_messages, chat_send, chat_stop, chat_set_options, catalog, activate_model, delete_model, download_pause, hw_notice_take, setting_get, setting_set, chat_rename, chat_search, chat_flag, msg_rate, open_link, chat_truncate, chat_context, code_open, code_current, code_tree, code_read, code_write, code_search, code_changes, code_change_diff, code_restore, code_git, code_shell, pty_open, pty_write, pty_resize, pty_close, ui_ready, autostart_get, autostart_set, doc_add, semantic_state, semantic_enable, resource_state, update_check, runtime_update, stt_status, stt_install, stt_transcribe, doc_list, doc_remove, doc_refresh, doc_search, doc_text, memory_list, memory_save, memory_delete, memory_clear, memory_enable, memory_export, chats_clear_all, chats_import, pc_log, pc_dirs_check, project_list, project_active, project_save, project_delete, project_open, project_tasks, project_task_add, project_task_set, project_task_delete, project_runs, agent_run, agent_stop, agent_pause, agent_note, agent_config, agent_state, agent_runs, agent_log, agent_undo, bench_targets, bench_history, bench_clear, bench_stop, bench_run, chat_export, provider_probe, mcp_list, mcp_save, mcp_delete, mcp_tools, mcp_answer, mcp_log, mcp_call, plugin_list, plugin_import, plugin_save, plugin_clear_key, plugin_delete, plugin_tools, chat_set_persona, mcp_prereq, mcp_login, mcp_logout, mcp_resources, mcp_read, mcp_prompts, mcp_prompt, external_get, external_set, provider_list,
             provider_save, provider_clear_key,
-            provider_quick_add, game_new, provider_delete, provider_consent, provider_test
+            provider_quick_add, game_new, agent_add_reference, provider_delete, provider_consent, provider_test
         ])
         .build(tauri::generate_context!())
         .expect("error while building Hive-ai")

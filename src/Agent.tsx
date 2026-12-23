@@ -135,6 +135,46 @@ export function AgentPanel({ onChanged }: { onChanged?: () => void }) {
       setMsg(String(e));
     }
   };
+  // reference photos and video frames go to refs/ of the project; the agent looks at them with the "look" tool
+  const addRefs = async (files: FileList | null) => {
+    if (!files?.length) return;
+    const shot = (src: CanvasImageSource, w: number, h: number) => {
+      const k = Math.min(1, 1024 / Math.max(w, h));
+      const cv = document.createElement("canvas");
+      cv.width = Math.round(w * k);
+      cv.height = Math.round(h * k);
+      cv.getContext("2d")?.drawImage(src, 0, 0, cv.width, cv.height);
+      return cv.toDataURL("image/jpeg", 0.85);
+    };
+    const saved: string[] = [];
+    try {
+      for (const [i, f] of Array.from(files).entries()) {
+        const base = f.name.replace(/\.[^.]+$/, "").replace(/[^\p{L}\p{N}_-]/gu, "").slice(0, 24) || "ref";
+        const url = URL.createObjectURL(f);
+        if (f.type.startsWith("video/")) {
+          const v = document.createElement("video");
+          v.muted = true;
+          v.src = url;
+          await new Promise((ok, no) => { v.onloadedmetadata = ok; v.onerror = () => no(new Error("Видео не открывается")); });
+          const n = 8;
+          for (let k = 0; k < n; k++) {
+            v.currentTime = (v.duration * (k + 0.5)) / n;
+            await new Promise((ok) => { v.onseeked = ok; });
+            saved.push(await invoke<string>("agent_add_reference", { name: `${base}-${i + 1}-${k + 1}`, dataUrl: shot(v, v.videoWidth, v.videoHeight) }));
+          }
+        } else {
+          const im = new Image();
+          im.src = url;
+          await im.decode();
+          saved.push(await invoke<string>("agent_add_reference", { name: `${base}-${i + 1}`, dataUrl: shot(im, im.naturalWidth, im.naturalHeight) }));
+        }
+        URL.revokeObjectURL(url);
+      }
+      setMsg(`Референсы сохранены (${saved.length}): ${saved.slice(0, 3).join(", ")}${saved.length > 3 ? "…" : ""}. Агент посмотрит их сам. Нужна модель с поддержкой изображений (Gemini, GPT-4o, Claude; FreeLLMAPI подбирает сам).`);
+    } catch (e) {
+      setMsg(String(e));
+    }
+  };
   const lastRun = viewRun ?? (!busy && runs.length ? runs[0][0] : null);
 
   return (
@@ -172,6 +212,10 @@ export function AgentPanel({ onChanged }: { onChanged?: () => void }) {
         <div className="row">
           <input className="grow" value={task} onChange={(e) => setTask(e.target.value)} placeholder="Задача, например: найди причину падения тестов и исправь" onKeyDown={(e) => e.key === "Enter" && task.trim() && void run()} />
           <button className="primary" disabled={!task.trim()} onClick={() => void run()}>Запустить</button>
+          <label className="btn" title="Фото или видео для 3D-моделирования: видео режется на 8 кадров">
+            Референсы
+            <input type="file" accept="image/*,video/*" multiple hidden onChange={(e) => { void addRefs(e.target.files); e.target.value = ""; }} />
+          </label>
           <button disabled={!task.trim()} onClick={() => void run(true)} title="Агент сам создаст папку проекта, напишет игру и покажет её здесь">Создать игру</button>
           {lastRun !== null && <button onClick={() => void undo(lastRun)} title="Отменить изменения файлов выбранного запуска">Отменить изменения</button>}
         </div>

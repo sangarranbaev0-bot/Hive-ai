@@ -63,7 +63,17 @@ pub fn html_text(h: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The page as it is (no markup stripping): for a file such as a script.
+pub async fn fetch_raw(url: &str) -> Result<String, String> {
+    get(url).await.map(|r| r.1)
+}
+
 pub async fn fetch(url: &str) -> Result<String, String> {
+    let (ctype, text) = get(url).await?;
+    Ok(if ctype.contains("html") { html_text(&text) } else { text })
+}
+
+async fn get(url: &str) -> Result<(String, String), String> {
     let u = allowed(url)?;
     let client = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 Hive-ai")
@@ -82,7 +92,7 @@ pub async fn fetch(url: &str) -> Result<String, String> {
     let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&bytes[..bytes.len().min(1_500_000)]).to_string();
-    Ok(if ctype.contains("html") { html_text(&text) } else { text })
+    Ok((ctype, text))
 }
 
 #[cfg(test)]

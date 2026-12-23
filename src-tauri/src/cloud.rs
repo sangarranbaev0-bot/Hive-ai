@@ -80,6 +80,62 @@ pub fn with_image(history: &mut [Value], url: &str, anthropic: bool) -> Result<(
     Ok(())
 }
 
+/// Adds several pictures to the last message of the history (the agent's tool result).
+pub fn with_images(history: &mut [Value], urls: &[String], anthropic: bool) -> Result<(), String> {
+    let (first, rest) = urls.split_first().ok_or("Нет изображений")?;
+    with_image(history, first, anthropic)?;
+    let last = history.iter_mut().rev().find(|m| m["role"] == "user").ok_or("Нет сообщения")?;
+    for url in rest {
+        let (head, data) = url.split_once(',').ok_or("Некорректное изображение")?;
+        let mime = head.strip_prefix("data:").and_then(|h| h.strip_suffix(";base64")).ok_or("Некорректное изображение")?;
+        let part = if anthropic { json!({ "type": "image", "source": { "type": "base64", "media_type": mime, "data": data } }) } else { json!({ "type": "image_url", "image_url": { "url": url } }) };
+        last["content"].as_array_mut().ok_or("Нет сообщения")?.push(part);
+    }
+    Ok(())
+}
+
+/// Only the newest `keep` pictures stay in the context; older ones become a note in the text.
+pub fn trim_images(history: &mut [Value], keep: usize) {
+    let mut seen = 0;
+    for m in history.iter_mut().rev() {
+        let Some(a) = m["content"].as_array() else { continue };
+        let mut text = Vec::new();
+        let mut parts = Vec::new();
+        for p in a.iter().rev() {
+            if p["type"] == "text" {
+                text.push(p["text"].as_str().unwrap_or("").to_string());
+            } else if seen < keep {
+                seen += 1;
+                parts.push(p.clone());
+            }
+        }
+        text.reverse();
+        let had = a.len() - text.len();
+        parts.reverse();
+        let mut t = text.join("\n");
+        if parts.len() < had {
+            t.push_str(" [часть изображений убрана из контекста]");
+        }
+        m["content"] = if parts.is_empty() { json!(t) } else { let mut v = vec![json!({ "type": "text", "text": t })]; v.extend(parts); json!(v) };
+    }
+}
+
+/// Picture parts in the format of the provider that gets them (OpenAI style or Anthropic style).
+pub fn convert_images(history: &mut [Value], anthropic: bool) {
+    for p in history.iter_mut().filter_map(|m| m["content"].as_array_mut()).flatten() {
+        if anthropic && p["type"] == "image_url" {
+            let url = p["image_url"]["url"].as_str().unwrap_or("").to_string();
+            if let Some((head, data)) = url.split_once(',') {
+                let mime = head.trim_start_matches("data:").trim_end_matches(";base64");
+                *p = json!({ "type": "image", "source": { "type": "base64", "media_type": mime, "data": data } });
+            }
+        } else if !anthropic && p["type"] == "image" {
+            let url = format!("data:{};base64,{}", p["source"]["media_type"].as_str().unwrap_or("image/png"), p["source"]["data"].as_str().unwrap_or(""));
+            *p = json!({ "type": "image_url", "image_url": { "url": url } });
+        }
+    }
+}
+
 impl Backend {
     /// Streams the answer; `on_token` gets each piece. Returns (text so far, error).
     /// If the model fails before any text arrives, the provider's backup models are tried in turn
@@ -405,6 +461,24 @@ mod tests {
         assert_eq!(probe(&provider("openai", port), None).await.unwrap(), (Some(true), Some(true)));
         let port = serve(r#"{"choices":[{"message":{"content":"OK"}}]}"#).await;
         assert_eq!(probe(&provider("openai", port), None).await.unwrap(), (Some(true), Some(false)));
+    }
+
+    #[test]
+    fn only_the_newest_pictures_stay_and_formats_convert() {
+        let mut h = vec![json!({ "role": "user", "content": "a" })];
+        for n in 0..3 {
+            h.push(json!({ "role": "user", "content": format!("m{n}") }));
+            with_images(&mut h, &[format!("data:image/png;base64,P{n}"), format!("data:image/jpeg;base64,Q{n}")], false).unwrap();
+        }
+        trim_images(&mut h, 3);
+        let n: usize = h.iter().filter_map(|m| m["content"].as_array()).map(|a| a.iter().filter(|p| p["type"] == "image_url").count()).sum();
+        assert_eq!(n, 3);
+        assert!(h[1]["content"].as_str().unwrap().contains("убрана"));
+        convert_images(&mut h, true);
+        assert_eq!(h[3]["content"][1]["source"]["data"], "P2");
+        assert_eq!(h[3]["content"][1]["type"], "image");
+        convert_images(&mut h, false);
+        assert_eq!(h[3]["content"][1]["image_url"]["url"].as_str().unwrap().split(',').nth(1).unwrap().len(), 2);
     }
 
     #[test]

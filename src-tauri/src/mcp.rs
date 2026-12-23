@@ -305,6 +305,14 @@ impl Client {
 
     pub async fn call(&self, tool: &str, args: Value) -> Result<String, String> {
         let r = self.request("tools/call", json!({ "name": tool, "arguments": args }), Duration::from_secs(120)).await?;
+        // pictures a tool returns (a viewport screenshot, say) go to the model, not into the text
+        for b in r["content"].as_array().into_iter().flatten() {
+            if let (Some(d), Some(mt)) = (b["data"].as_str(), b["mimeType"].as_str()) {
+                if b["type"] == "image" {
+                    push_image(format!("data:{mt};base64,{d}"));
+                }
+            }
+        }
         let text = text_of(&r["content"]);
         if r["isError"] == json!(true) {
             return Err(text);
@@ -348,8 +356,23 @@ impl Client {
 }
 
 /// Text of an MCP content value: one block or a list of blocks.
+static IMAGES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A picture for the model's next step (a data: URL). At most 4 wait at a time.
+pub fn push_image(url: String) {
+    if let Ok(mut g) = IMAGES.lock() {
+        if g.len() < 4 {
+            g.push(url);
+        }
+    }
+}
+
+pub fn take_images() -> Vec<String> {
+    IMAGES.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default()
+}
+
 fn text_of(c: &Value) -> String {
-    let one = |b: &Value| b["text"].as_str().map_or_else(|| format!("[{}]", b["type"].as_str().unwrap_or("данные")), str::to_string);
+    let one = |b: &Value| b["text"].as_str().map_or_else(|| if b["type"] == "image" { "[изображение передано модели]".to_string() } else { format!("[{}]", b["type"].as_str().unwrap_or("данные")) }, str::to_string);
     match c.as_array() {
         Some(a) => a.iter().map(one).collect::<Vec<_>>().join("\n"),
         None if c.is_object() => one(c),

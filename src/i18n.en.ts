@@ -83,6 +83,8 @@ export const EN: Record<string, string> = {
  "вставьте API-ключ": "paste an API key",
  "Подключить": "Connect",
  "Создать игру": "Create a game",
+ "Референсы": "References",
+ "Фото или видео для 3D-моделирования: видео режется на 8 кадров": "Photos or video for 3D modelling: a video is cut into 8 frames",
  "Передал задачу агенту: он составит план и сделает всё сам, ход работы справа.": "Handed the task to the agent: it will plan and do everything itself, progress is on the right.",
  "Агент сам создаст папку проекта, напишет игру и покажет её здесь": "The agent creates a project folder, writes the game and shows it here",
  "Blender (3D)": "Blender (3D)",

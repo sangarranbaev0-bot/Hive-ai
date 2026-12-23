@@ -314,3 +314,4 @@ header .sbtoggle { margin-right: 4px; }
 .md th, .md td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
 .md th { background: var(--panel); }
 .md a { color: var(--link); text-decoration: underline; }
+label.btn{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:8px 14px;cursor:pointer;display:inline-flex;align-items:center}

@@ -57,6 +57,7 @@ try {
   await page.keyboard.press("Enter");
   await page.waitForSelector("text=Передал задачу агенту", { timeout: 5000 }).then(() => check(true, "чат передаёт «создай игру» агенту"), () => check(false, "чат передаёт «создай игру» агенту"));
   check(await page.locator(".agent").count() > 0, "панель агента открылась сама");
+  check(await page.locator(".agent input[type=file]").count() === 1, "в панели агента есть кнопка «Референсы»");
   await page.click(".sbtoggle");
   check(await page.locator("aside").isHidden(), "боковая панель сворачивается");
   // English: switch in the page, texts change, switching back restores Russian
