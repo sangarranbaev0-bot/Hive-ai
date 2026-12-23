@@ -16,7 +16,7 @@ jobs:
         with: { node-version: 22, cache: npm }
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: src-tauri }
+        with: { workspaces: "src-tauri\ninstaller" }
       - run: npm ci
       - run: cargo test --manifest-path src-tauri/Cargo.toml
       # Browser smoke test of the interface (fake backend, Chrome from the runner).
@@ -33,9 +33,17 @@ jobs:
           releaseName: Hive-ai v__VERSION__
           releaseDraft: false
           uploadUpdaterJson: true
-      - name: Rename installer
+      # The file people download is our own one-window installer; the Tauri/NSIS setup program rides inside it
+      # (and stays in the release for the in-app updater).
+      - name: Build custom installer
         shell: bash
-        run: cp src-tauri/target/release/bundle/nsis/*-setup.exe Hive-ai_Setup.exe
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp src-tauri/target/release/bundle/nsis/*-setup.exe payload.exe
+          HIVE_PAYLOAD="$PWD/payload.exe" cargo build --release --manifest-path installer/Cargo.toml
+          cp installer/target/release/hive-ai-setup.exe Hive-ai_Setup.exe
+          gh release upload "v$(node -p "require('./package.json').version")" Hive-ai_Setup.exe --clobber
       - uses: actions/upload-artifact@v4
         with:
           name: Hive-ai_Setup
