@@ -24,7 +24,26 @@ pub fn find(custom: &str) -> Option<PathBuf> {
             }
         }
     }
-    dirs.into_iter().map(|d| d.join(if cfg!(windows) { "blender.exe" } else { "blender" })).find(|p| p.is_file())
+    let exe = if cfg!(windows) { "blender.exe" } else { "blender" };
+    dirs.into_iter().map(|d| d.join(exe)).find(|p| p.is_file()).or_else(store_build)
+}
+
+/// Microsoft Store build: its folder is not on PATH, so ask Windows where the package lives.
+fn store_build() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "(Get-AppxPackage -Name 'BlenderFoundation.Blender*' | Select-Object -First 1).InstallLocation"])
+            .creation_flags(0x0800_0000)
+            .output()
+            .ok()?;
+        let loc = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let p = PathBuf::from(loc).join("Blender").join("blender.exe");
+        return p.is_file().then_some(p);
+    }
+    #[allow(unreachable_code)]
+    None
 }
 
 /// Python that runs inside Blender (`-b`) once: copies the add-on into the user's add-ons and switches it on for good.
