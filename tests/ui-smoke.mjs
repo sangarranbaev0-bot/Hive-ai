@@ -51,6 +51,15 @@ try {
   check(await page.locator(".settings .tabs button").first().innerText() === "Общие", "переключение обратно на лету: вкладка Общие");
   await page.click("text=Закрыть");
 
+  // a new chat keeps the sent message and the indicator on screen while the answer is loading
+  await page.click(".toprow .primary");
+  await page.fill(".composer textarea", "долгий вопрос");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(500);
+  check(await page.locator(".msg.user").count() === 1 && await page.locator(".msg.assistant .typing").count() === 1, "новый чат: сообщение и индикатор видны, пока модель отвечает");
+  await page.reload();
+  await page.waitForSelector(".composer textarea");
+
   // "make a game" in the plain chat goes to the agent; a question stays in the chat
   await page.click(".toprow .primary");
   await page.fill(".composer textarea", "Создай игру про змейку с рекордами");

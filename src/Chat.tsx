@@ -165,7 +165,10 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
     try { setInput(localStorage.getItem(draftKey(active)) ?? ""); } catch { /* storage unavailable */ }
   }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const sending = useRef<number | null>(null);
   useEffect(() => {
+    // a chat that send() has just created: its message and indicator are already on screen
+    if (active !== null && active === sending.current) { sending.current = null; return; }
     setStream(null);
     if (active !== null) void loadMsgs(active);
     else setMsgs([]);
@@ -249,6 +252,7 @@ export default function Chat({ theme, setTheme }: { theme: string; setTheme: (t:
       await invoke("chat_set_options", { chatId: id, providerId: pending, auto: opt.auto, effort: opt.effort, length: opt.length });
       if (pendingPersona !== null) await invoke("chat_set_persona", { chatId: id, persona: pendingPersona });
       await loadChats();
+      sending.current = id;
       setActive(id);
     }
     setMsgs((m) => [...m, { id: -1, role: "user", content: text, model: null }]);

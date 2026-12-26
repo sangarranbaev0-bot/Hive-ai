@@ -2148,7 +2148,7 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
         None => {
             if let Some(vm) = local_vision {
                 if !(srv.alive() && srv.model_id.lock().map_err(err)?.as_str() == vm.id) {
-                    status(&format!("Для картинки запускаю {}, это займёт до минуты…", vm.name));
+                    status(&format!("Для картинки запускаю {}, это может занять несколько минут…", vm.name));
                     launch(&app, &db, &srv, vm.id).await?;
                 }
             } else if opts.auto_model {
