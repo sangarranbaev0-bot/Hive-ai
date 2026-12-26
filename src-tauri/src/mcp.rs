@@ -634,10 +634,10 @@ pub fn cut_after_call(out: &str) -> &str {
 fn call_from(body: &str) -> Option<(String, String, Value)> {
     let v: Value = serde_json::from_str(body.trim()).ok()?;
     let tool = v["tool"].as_str()?;
-    let (server, tool) = match v["server"].as_str() {
-        // small models write "server":"blender","tool":"blender/execute_code"
-        Some(s) => (s, tool.strip_prefix(&format!("{s}/")).unwrap_or(tool)),
-        None => tool.split_once('/')?,
+    // small models write "server":"main","tool":"agent/blender_start": the prefix in the tool name wins
+    let (server, tool) = match tool.split_once('/') {
+        Some(split) => split,
+        None => (v["server"].as_str()?, tool),
     };
     let args = ["args", "arguments", "parameters"].iter().map(|k| &v[*k]).find(|a| a.is_object()).cloned().unwrap_or_else(|| json!({}));
     Some((server.to_string(), tool.to_string(), args))
@@ -688,6 +688,8 @@ for line in sys.stdin:
     fn tool_name_with_the_server_prefix_is_accepted() {
         let r = parse_tool_call("```tool\n{\"server\":\"blender\",\"tool\":\"blender/run\",\"args\":{\"a\":1}}\n```").unwrap();
         assert_eq!((r.0.as_str(), r.1.as_str(), r.2["a"].as_i64()), ("blender", "run", Some(1)));
+        let r = parse_tool_call("{\"server\":\"main\",\"tool\":\"agent/blender_start\"}").unwrap();
+        assert_eq!((r.0.as_str(), r.1.as_str()), ("agent", "blender_start"));
     }
 
     #[test]
