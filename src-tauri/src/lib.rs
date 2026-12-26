@@ -1480,13 +1480,26 @@ async fn agent_own_tool(app: &AppHandle, db: &Db, mcp: &mcp::Mcp, root: Option<&
         if !mcp.ask(app, "Агент", "Подключить приложение (запустит программу на компьютере)", &json!({ "name": name, "command": format!("{cmd} {}", a.join(" ")) })).await {
             return Err("Подключение отклонено пользователем".into());
         }
-        let c = conn(db)?;
-        if let Some(old) = mcp::list(&c).map_err(err)?.into_iter().find(|x| x.name == name) {
-            mcp::save(&c, &mcp::Server { enabled: true, ..old })?;
-        } else {
-            mcp::save(&c, &mcp::Server { id: 0, name: name.clone(), transport: "stdio".into(), command: cmd.into(), args: a, env: Default::default(), url: String::new(), enabled: true, approve: "ask".into(), signed_in: false })?;
-        }
-        return Ok(format!("Приложение {name} подключено, его инструменты появятся на следующем шаге"));
+        let server = {
+            let c = conn(db)?;
+            if let Some(old) = mcp::list(&c).map_err(err)?.into_iter().find(|x| x.name == name) {
+                mcp::save(&c, &mcp::Server { enabled: true, ..old })?;
+            } else {
+                mcp::save(&c, &mcp::Server { id: 0, name: name.clone(), transport: "stdio".into(), command: cmd.into(), args: a, env: Default::default(), url: String::new(), enabled: true, approve: "ask".into(), signed_in: false })?;
+            }
+            mcp::list(&c).map_err(err)?.into_iter().find(|x| x.name == name).ok_or("Сервер не сохранился")?
+        };
+        // start it now: "connected" without tools makes a small model guess names and invent results
+        return match mcp.client(&server).await {
+            Ok(cl) => {
+                let names: Vec<&str> = cl.tools.iter().filter_map(|t| t["name"].as_str()).collect();
+                Ok(format!("Приложение {name} подключено. Его инструменты (server \"{name}\"): {}", names.join(", ")))
+            }
+            Err(e) => {
+                mcp.drop_client(server.id);
+                Err(format!("Приложение {name} не запустилось: {e}. Его инструментов нет: не выдумывай результаты, повтори connect_app или закончи и объясни причину"))
+            }
+        };
     }
     if tool == "blender_setup" || tool == "blender_start" {
         let exe = blender::find(&s("path")).ok_or("Blender не найден. Укажи путь к blender.exe в параметре path (например C:/Program Files/Blender Foundation/Blender 5.3/blender.exe)")?;
@@ -1868,6 +1881,7 @@ async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::
             lg("error", &e);
             return Err(e);
         }
+        let out = mcp::cut_after_call(&out).to_string();
         lg("say", &out);
         let Some((sname, tname, args)) = mcp::parse_tool_call(&out) else {
             lg("done", "Готово");
@@ -2251,6 +2265,7 @@ async fn chat_send(app: AppHandle, db: State<'_, Db>, srv: State<'_, runtime::Se
             let _ = app.emit("chat-token", json!({ "chat_id": chat_id, "token": t }));
         })
         .await;
+        out.truncate(mcp::cut_after_call(&out).len());
         let call = if failure.is_none() && round < 3 && !srv.stop_flag.load(SeqCst) { mcp::parse_tool_call(&out) } else { None };
         // the sources go under the final answer
         if call.is_none() && !hits.is_empty() && !out.is_empty() && failure.is_none() {

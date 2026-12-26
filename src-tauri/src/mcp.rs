@@ -443,7 +443,8 @@ pub async fn connect_with(s: &Server, tokens: Option<Tokens>) -> Result<Client, 
         .request(
             "initialize",
             json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "nexus-ai", "version": env!("CARGO_PKG_VERSION") } }),
-            Duration::from_secs(60),
+            // the first start of `uvx`/`npx` downloads the server, which does not fit into a minute on a slow PC
+            Duration::from_secs(if s.transport == "stdio" { 180 } else { 60 }),
         )
         .await?;
     c.caps = init["capabilities"].clone();
@@ -617,6 +618,19 @@ pub fn tool_prompt(tools: &[(String, Value)]) -> String {
     s
 }
 
+/// Small models go on after the call block and invent its result; everything after the call is cut off.
+pub fn cut_after_call(out: &str) -> &str {
+    let mut from = 0;
+    while let Some(a) = out[from..].find("```").map(|i| from + i) {
+        let Some(end) = out[a + 3..].find("```").map(|i| a + 3 + i + 3) else { break };
+        if parse_tool_call(&out[a..end]).is_some() {
+            return &out[..end];
+        }
+        from = end;
+    }
+    out
+}
+
 fn call_from(body: &str) -> Option<(String, String, Value)> {
     let v: Value = serde_json::from_str(body.trim()).ok()?;
     let tool = v["tool"].as_str()?;
@@ -674,6 +688,14 @@ for line in sys.stdin:
     fn tool_name_with_the_server_prefix_is_accepted() {
         let r = parse_tool_call("```tool\n{\"server\":\"blender\",\"tool\":\"blender/run\",\"args\":{\"a\":1}}\n```").unwrap();
         assert_eq!((r.0.as_str(), r.1.as_str(), r.2["a"].as_i64()), ("blender", "run", Some(1)));
+    }
+
+    #[test]
+    fn invented_result_after_a_call_is_cut() {
+        let call = "План.\n```tool\n{\"server\":\"b\",\"tool\":\"shot\"}\n```";
+        assert_eq!(cut_after_call(&format!("{call}\n\nСнимок сделан: две формы.")), call);
+        let code = "```python\nprint(1)\n```\nготово";
+        assert_eq!(cut_after_call(code), code);
     }
 
     #[tokio::test]
