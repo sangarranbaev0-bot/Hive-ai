@@ -1,4 +1,9 @@
-use serde::Serialize;
+use serde::{Serialize, Serializer};
+
+/// A plain f32 turns 0.4 into 0.4000000059604645 in the model list.
+fn one_decimal<S: Serializer>(v: &f32, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_f64((*v as f64 * 10.0).round() / 10.0)
+}
 
 #[derive(Serialize, Clone, Copy)]
 pub struct Model {
@@ -6,6 +11,7 @@ pub struct Model {
     pub name: &'static str,
     pub repo: &'static str,
     pub file: &'static str,
+    #[serde(serialize_with = "one_decimal")]
     pub size_gb: f32,
     pub ram_gb: f32,
     /// transformer layers, for the GPU/CPU split
@@ -49,7 +55,7 @@ pub const CATALOG: &[Model] = &[
     // Candidates for weak PCs (4 GB video memory): the default stays Qwen2.5 3B until the benchmark on the real PC decides.
     m("qwen3-4b", "Qwen3 4B (Q4_K_M)", "Qwen/Qwen3-4B-GGUF", "Qwen3-4B-Q4_K_M.gguf", 2.5, 4.5, 36, "general"),
     // Sees pictures (photos, screenshots, references); not picked by Auto Select for plain text.
-    mv("qwen2.5-vl-3b", "Qwen2.5-VL 3B (понимает картинки, Q4_K_M)", "ggml-org/Qwen2.5-VL-3B-Instruct-GGUF", "Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf", "mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf", 3.0, 5.0, 36),
+    mv("qwen2.5-vl-3b", "Qwen2.5-VL 3B (понимает картинки, Q4_K_M)", "ggml-org/Qwen2.5-VL-3B-Instruct-GGUF", "Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf", "mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf", 2.8, 5.0, 36),
     m("phi4-mini", "Phi-4 mini 3.8B Instruct (Q4_K_M)", "bartowski/microsoft_Phi-4-mini-instruct-GGUF", "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf", 2.5, 4.5, 32, "general"),
 ];
 
@@ -144,6 +150,14 @@ mod tests {
 
     fn all() -> Vec<&'static Model> {
         CATALOG[..6].iter().collect() // the original six; the router test predates the candidates
+    }
+
+    #[test]
+    fn size_is_serialized_without_float_noise() {
+        for m in CATALOG {
+            let v = serde_json::to_value(m).unwrap()["size_gb"].to_string();
+            assert!(v.split('.').nth(1).map_or(true, |d| d.len() == 1), "{} {v}", m.id);
+        }
     }
 
     #[test]
