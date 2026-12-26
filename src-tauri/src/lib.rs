@@ -1806,29 +1806,28 @@ async fn agent_loop(app: &AppHandle, db: &Db, srv: &runtime::Server, mcp: &mcp::
         // pictures (references, Blender screenshots) need a model that sees: another provider with checked vision takes the step
         let local_sees = cloud_p.is_none() && models::find(srv.model_id.lock().map_err(err)?.as_str()).is_some_and(|m| m.sees());
         let (backend, cloud_p) = if history.iter().any(|m| m["content"].is_array()) && !local_sees && !cloud_p.as_ref().is_some_and(|p| p.vision != Some(false)) {
-            let alt = {
+            // a local run keeps its pictures on the PC; the cloud is only for runs without a local model that sees
+            let vm = if cloud_p.is_none() { installed_ids(&data_dir(app)?).into_iter().find(|m| m.sees()) } else { None };
+            let alt = if vm.is_some() {
+                None
+            } else {
                 let c = conn(db)?;
                 providers::list(&c).map_err(err)?.into_iter().find(|p| p.vision == Some(true) && usable(&c, p).is_ok())
             };
-            match alt {
-                Some(p) => {
+            match (vm, alt) {
+                (Some(m), _) => {
+                    lg("status", &format!("Для картинок запускаю локальную модель с поддержкой изображений: {}", m.name));
+                    launch(app, db, srv, m.id).await?;
+                    (cloud::Backend::Local(srv.port.load(SeqCst)), None)
+                }
+                (None, Some(p)) => {
                     lg("status", &format!("Для картинок взята модель с поддержкой изображений: {} · {}", p.name, p.model));
                     (cloud::Backend::Cloud(p.clone(), secrets::get(p.id)), Some(p))
                 }
-                None => {
-                    let vm = installed_ids(&data_dir(app)?).into_iter().find(|m| m.sees());
-                    match vm {
-                        Some(m) if cloud_p.is_none() => {
-                            lg("status", &format!("Для картинок запускаю локальную модель с поддержкой изображений: {}", m.name));
-                            launch(app, db, srv, m.id).await?;
-                            (cloud::Backend::Local(srv.port.load(SeqCst)), None)
-                        }
-                        _ => {
-                            cloud::trim_images(&mut history, 0);
-                            lg("status", "Модель не видит картинки, а провайдера с проверенной поддержкой изображений нет: шаг без них");
-                            (backend, cloud_p)
-                        }
-                    }
+                (None, None) => {
+                    cloud::trim_images(&mut history, 0);
+                    lg("status", "Модель не видит картинки, а провайдера с проверенной поддержкой изображений нет: шаг без них");
+                    (backend, cloud_p)
                 }
             }
         } else {
